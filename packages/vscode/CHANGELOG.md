@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.29
+
+- **建表字段类型完善**：新增 ClickHouse / CockroachDB / SAP HANA 类型选项；修复 ClickHouse 类型大小写与复合类型 DDL；不支持自增的数据库不再显示可勾选的自增框
+- **自增能力对齐各数据库**：补齐 PostgreSQL / Oracle / SQL Server 可自增类型，SQLite 仅允许 `INTEGER` 自增，Oracle `NUMBER` 等数值列可正确生成 `IDENTITY`
+- **数据库功能修复**：修复 CockroachDB 过程列表、MSSQL 导出表限定、SQLite 视图查询与备份路径、定时备份计划、跨库表同步及 MongoDB 文档值同步
+
 ## 1.2.28
 
 - **移除激活后自动评分弹窗**：为避免打扰用户，去掉第 3 次激活后的自动询问；保留手动命令 `Database Tool: Rate fdb2`（用户主动调用时才打开 Marketplace 评分页），README 的评分引导保持不变
