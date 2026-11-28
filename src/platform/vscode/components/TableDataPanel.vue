@@ -22,6 +22,24 @@
           <button class="btn btn-secondary" @click="prevPage" :disabled="page <= 1">上一页</button>
           <span class="page-info">第 {{ page }} / {{ totalPages }} 页（共 {{ total }} 行）</span>
           <button class="btn btn-secondary" @click="nextPage" :disabled="page >= totalPages">下一页</button>
+          <span class="toolbar-divider"></span>
+          <template v-if="isDocDb">
+            <button class="btn btn-secondary" @click="openDataEditor(false)">{{ $t('tableDetail.insertDocument') }}</button>
+          </template>
+          <template v-else>
+            <button class="btn btn-secondary" @click="openDataEditor(false)">{{ $t('vscodeTableData.insertRow') }}</button>
+            <button class="btn btn-secondary" :disabled="selectedRowIndex < 0" @click="openDataEditor(true)">{{ $t('vscodeTableData.editSelectedRow') }}</button>
+            <button class="btn btn-danger" :disabled="selectedRowIndex < 0" @click="deleteSelectedRow">{{ $t('vscodeTableData.deleteSelectedRow') }}</button>
+            <button class="btn btn-danger" @click="truncateCurrentTable">{{ $t('tableDetail.truncateTable') }}</button>
+            <button class="btn btn-danger" @click="dropCurrentTable">{{ $t('tableDetail.dropTable') }}</button>
+          </template>
+          <select v-model="exportFormat" class="export-format" :aria-label="$t('importExport.exportFormat')">
+            <option value="csv">CSV</option>
+            <option value="json">JSON</option>
+            <option value="sql">SQL</option>
+            <option value="excel">Excel</option>
+          </select>
+          <button class="btn btn-secondary" @click="exportCurrentTable">{{ $t('common.export') }}</button>
         </template>
         <template v-else>
           <button class="btn btn-secondary" @click="loadStructure">刷新</button>
@@ -73,7 +91,12 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(row, idx) in rows" :key="idx">
+              <tr
+                v-for="(row, idx) in rows"
+                :key="idx"
+                :class="{ selected: selectedRowIndex === idx }"
+                @click="selectedRowIndex = idx"
+              >
                 <td v-for="(cell, ci) in row" :key="ci">{{ formatCell(cell) }}</td>
               </tr>
             </tbody>
@@ -143,16 +166,37 @@
         </template>
       </template>
     </div>
+
+    <DataEditor
+      :visible="showDataEditor"
+      :is-edit="editingRow !== null"
+      :data="editingRow"
+      :columns="editorColumns"
+      :connection="editorConnection"
+      :database="database"
+      :table-name="table"
+      @close="closeDataEditor"
+      @submit="handleDataSubmit"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue';
+import { ref, onMounted, onUnmounted, computed } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { getVSCodeBridge } from '../bridge';
 import { isDocumentDb } from '@/typings/database-types';
 import { toast } from '@/utils/toast';
+import { modal } from '@/utils/modal';
+import { DatabaseService } from '@/service/database';
+import DataEditor from '@/platform/database/components/data-editor.vue';
+import { isVscodeWebview, vscodePickSaveFolder, vscodeNotifyExported } from '../rpc';
 
 const vscode = getVSCodeBridge();
+const { t } = useI18n();
+// 与桌面端共用同一个 service：VSCode webview 下 request() 自动走 apiRequest 消息桥，
+// 因此这些写操作无需在宿主协议里再增加一套专用命令。
+const databaseService = new DatabaseService();
 
 const connectionId = ref('');
 const database = ref('');
@@ -190,11 +234,22 @@ const structError = ref('');
 // 数据加载错误（与结构错误分开，避免吞错）
 const loadError = ref('');
 
+// 行选择与编辑器（关系型行 CRUD / MongoDB 文档新增复用桌面端 DataEditor）
+const selectedRowIndex = ref(-1);
+const showDataEditor = ref(false);
+const editingRow = ref<any>(null);
+const exportFormat = ref<'csv' | 'json' | 'sql' | 'excel'>('csv');
+// DataEditor 只需要 type 判断文档模型；宿主 init 已下发了真实连接类型
+const editorConnection = computed(() => ({ id: connectionId.value, type: dbType.value, database: database.value }));
+const editorColumns = computed(() => columns2.value);
+
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)));
+
+let disposeMessageListener: (() => void) | undefined;
 
 onMounted(() => {
   vscode.postMessage({ command: 'ready' });
-  vscode.onMessage((message: any) => {
+  disposeMessageListener = vscode.onMessage((message: any) => {
     if (message.command === 'init') {
       connectionId.value = message.data.connectionId;
       database.value = message.data.database;
@@ -210,6 +265,7 @@ onMounted(() => {
       pageSize.value = d.pageSize || 100;
       loadError.value = '';
       loading.value = false;
+      selectedRowIndex.value = -1;
     } else if (message.command === 'tableData') {
       const d = message.data;
       columns.value = d.columns || [];
@@ -219,6 +275,7 @@ onMounted(() => {
       pageSize.value = d.pageSize || 100;
       loadError.value = '';
       loading.value = false;
+      selectedRowIndex.value = -1;
     } else if (message.command === 'tableInfo') {
       const info = message.data || {};
       columns2.value = info.columns || [];
@@ -241,6 +298,8 @@ onMounted(() => {
     }
   });
 });
+
+onUnmounted(() => disposeMessageListener?.());
 
 function loadData(p: number) {
   if (!connectionId.value) return;
@@ -348,6 +407,153 @@ function nextPage() {
   if (page.value < totalPages.value) loadData(page.value + 1);
 }
 
+/** 当前选中行 -> 列名映射（后端 updateData/deleteData 的 where 契约） */
+function currentRowObject(): any | null {
+  const idx = selectedRowIndex.value;
+  if (idx < 0 || idx >= rows.value.length) return null;
+  const row: any = {};
+  columns.value.forEach((col, ci) => {
+    row[col] = rows.value[idx]?.[ci];
+  });
+  return row;
+}
+
+/** 优先用主键定位；没有主键的表退化为用整行原始值定位，避免误改全表 */
+function buildWhere(row: any): Record<string, any> {
+  const primaryKeys = columns2.value.filter((c: any) => c.isPrimary).map((c: any) => c.name as string);
+  const keys = primaryKeys.length > 0 ? primaryKeys : columns.value;
+  const where: Record<string, any> = {};
+  keys.forEach((key) => {
+    where[key] = row[key];
+  });
+  return where;
+}
+
+function openDataEditor(isEdit: boolean) {
+  if (isEdit) {
+    const row = currentRowObject();
+    if (!row) {
+      toast.warning(t('vscodeTableData.selectRowFirst'));
+      return;
+    }
+    editingRow.value = row;
+  } else {
+    editingRow.value = null;
+  }
+  showDataEditor.value = true;
+}
+
+function closeDataEditor() {
+  showDataEditor.value = false;
+  editingRow.value = null;
+}
+
+/**
+ * DataEditor 内部完成 INSERT/UPDATE 与失败提示（关系型带主键 WHERE，文档型按 _id 定位）；
+ * 提交失败时不会 emit，submit 事件仅在后端返回 ret=0 时发出。这里只负责成功后刷新列表，不重复提示错误。
+ */
+function handleDataSubmit(resp: any) {
+  if (resp?.ret !== 0) return;
+  closeDataEditor();
+  loadData(page.value);
+  loadStructure();
+}
+
+async function deleteSelectedRow() {
+  const row = currentRowObject();
+  if (!row) return;
+  const confirmed = await modal.confirm(t('vscodeTableData.confirmDeleteRow'));
+  if (!confirmed) return;
+  const where = buildWhere(row);
+  if (Object.keys(where).length === 0) {
+    toast.warning(t('vscodeTableData.noDeleteCondition'));
+    return;
+  }
+  try {
+    const resp = await databaseService.deleteData(connectionId.value, database.value, table.value, where);
+    if (resp.ret === 0) {
+      toast.success(t('vscodeTableData.rowDeleted'));
+      selectedRowIndex.value = -1;
+      loadData(page.value);
+    } else {
+      toast.error(resp.msg || t('tableDetail.deleteFailed'));
+    }
+  } catch (e: any) {
+    toast.error(e?.message || String(e));
+  }
+}
+
+async function truncateCurrentTable() {
+  const confirmed = await modal.confirm(t('explorer.confirmTruncateTable', { name: table.value }));
+  if (!confirmed) return;
+  try {
+    const resp = await databaseService.truncateTable(connectionId.value, database.value, table.value);
+    if (resp.ret === 0) {
+      toast.success(t('explorer.tableTruncated', { name: table.value }));
+      selectedRowIndex.value = -1;
+      loadData(1);
+    } else {
+      toast.error(resp.msg || t('explorer.truncateTableFailed'));
+    }
+  } catch (e: any) {
+    toast.error(e?.message || String(e));
+  }
+}
+
+async function dropCurrentTable() {
+  const confirmed = await modal.confirm(t('vscodeTableData.confirmDrop', { table: table.value }));
+  if (!confirmed) return;
+  try {
+    const resp = await databaseService.dropTable(connectionId.value, database.value, table.value);
+    if (resp.ret === 0) {
+      toast.success(t('vscodeTableData.tableDropped'));
+      vscode.postMessage({ command: 'refreshTree' });
+      selectedRowIndex.value = -1;
+      columns.value = [];
+      rows.value = [];
+      documents.value = [];
+      columns2.value = [];
+      indexes.value = [];
+      foreignKeys.value = [];
+      total.value = 0;
+    } else {
+      toast.error(resp.msg || t('tableDetail.dropFailed'));
+    }
+  } catch (e: any) {
+    toast.error(e?.message || String(e));
+  }
+}
+
+async function exportCurrentTable() {
+  try {
+    // webview 内 <a download> 不落盘；先让用户选目录，后端直接写到该目录
+    const options = isVscodeWebview() ? { path: await vscodePickSaveFolder() } : undefined;
+    if (isVscodeWebview() && options?.path === null) return;
+    let resp: any;
+    switch (exportFormat.value) {
+      case 'json':
+        resp = await databaseService.exportTableDataToJSON(connectionId.value, database.value, table.value, options);
+        break;
+      case 'sql':
+        resp = await databaseService.exportTableDataToSQL(connectionId.value, database.value, table.value, options);
+        break;
+      case 'excel':
+        resp = await databaseService.exportTableDataToExcel(connectionId.value, database.value, table.value, options);
+        break;
+      default:
+        resp = await databaseService.exportTableDataToCSV(connectionId.value, database.value, table.value, options);
+    }
+    if (resp.ret === 0 && resp.data) {
+      if (isVscodeWebview()) vscodeNotifyExported(resp.data);
+      else toast.success(t('vscodeTableData.exportedTo', { path: resp.data }));
+    } else {
+      toast.error(resp.msg || t('tableDetail.exportFailed'));
+    }
+  } catch (e: any) {
+    toast.error(e?.message || String(e));
+  }
+}
+
 function formatCell(cell: any) {
   if (cell === null || cell === undefined) return 'NULL';
   if (typeof cell === 'boolean') return cell ? 'true' : 'false';
@@ -438,6 +644,27 @@ function formatValue(v: any) {
   color: var(--dbt-button-secondaryForeground);
 }
 
+.btn-danger {
+  background-color: var(--dbt-inputValidation-errorBackground, #5a1d1d);
+  color: var(--dbt-inputValidation-errorForeground, #fff);
+}
+
+.toolbar-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--dbt-panel-border);
+  margin: 0 2px;
+}
+
+.export-format {
+  padding: 4px 6px;
+  border: 1px solid var(--dbt-input-border);
+  background: var(--dbt-input-background);
+  color: var(--dbt-input-foreground);
+  border-radius: 4px;
+  font-size: 12px;
+}
+
 .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
@@ -484,6 +711,11 @@ function formatValue(v: any) {
 
 .data-table tbody tr:hover {
   background-color: var(--dbt-list-hoverBackground);
+}
+
+.data-table tbody tr.selected {
+  background-color: var(--dbt-list-activeSelectionBackground, rgba(38, 79, 120, 0.45));
+  color: var(--dbt-list-activeSelectionForeground, inherit);
 }
 
 .section-title {

@@ -25,6 +25,10 @@ import modalPlugin from '@/components/modal/index';
 
 import Layout from '@/platform/database/layout.vue';
 import Explorer from '@/platform/database/explorer.vue';
+import Dashboard from '@/platform/database/index.vue';
+import SqlQueryEditor from '@/platform/database/components/sql-query-editor.vue';
+import QueryHistory from '@/platform/database/components/query-history.vue';
+import DatabaseMonitor from '@/platform/database/components/database-monitor.vue';
 import { getVSCodeBridge } from '@/platform/vscode/bridge';
 
 export function mountExplorer(): void {
@@ -35,7 +39,11 @@ export function mountExplorer(): void {
             redirect: '/database/index',
             children: [
                 { path: 'index', name: 'database-index', component: Explorer },
-                { path: 'explorer', name: 'database-explorer', component: Explorer }
+                { path: 'explorer', name: 'database-explorer', component: Explorer },
+                { path: 'dashboard', name: 'database-dashboard', component: Dashboard },
+                { path: 'sql-query', name: 'database-sql-query', component: SqlQueryEditor },
+                { path: 'query-history', name: 'database-query-history', component: QueryHistory },
+                { path: 'monitor', name: 'database-monitor', component: DatabaseMonitor }
             ]
         }
     ];

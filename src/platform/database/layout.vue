@@ -9,6 +9,24 @@
           </div>
           <span class="brand-name">fdb2</span>
         </router-link>
+        <nav class="toolbar-nav" aria-label="database pages">
+          <router-link to="/database/dashboard" class="toolbar-nav-link" active-class="active">
+            <i class="bi bi-house"></i>
+            <span>{{ t('nav.databaseHome') }}</span>
+          </router-link>
+          <router-link to="/database/sql-query" class="toolbar-nav-link" active-class="active">
+            <i class="bi bi-terminal"></i>
+            <span>{{ t('nav.sqlQuery') }}</span>
+          </router-link>
+          <router-link to="/database/query-history" class="toolbar-nav-link" active-class="active">
+            <i class="bi bi-clock-history"></i>
+            <span>{{ t('queryHistory.title') }}</span>
+          </router-link>
+          <router-link to="/database/monitor" class="toolbar-nav-link" active-class="active">
+            <i class="bi bi-activity"></i>
+            <span>{{ t('monitor.title') }}</span>
+          </router-link>
+        </nav>
       </div>
       <div class="toolbar-right">
         <span class="app-version" :title="t('app.version')">v{{ appVersion }}</span>
@@ -71,6 +89,40 @@ const appVersion = __APP_VERSION__;
 .toolbar-left {
   display: flex;
   align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.toolbar-nav {
+  display: flex;
+  align-items: center;
+  gap: 0.125rem;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.toolbar-nav-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.25rem 0.5rem;
+  border-radius: 4px;
+  color: var(--db-text-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.toolbar-nav-link:hover {
+  background: var(--db-bg-soft);
+  color: var(--db-dark-color);
+}
+
+.toolbar-nav-link.active {
+  background: var(--db-primary-bg);
+  color: var(--db-primary-color);
 }
 
 .brand-link {
@@ -473,6 +525,10 @@ const appVersion = __APP_VERSION__;
 @media (max-width: 480px) {
   .content-wrapper {
     padding: 0.25rem;
+  }
+
+  .toolbar-nav-link span {
+    display: none;
   }
 }
 

@@ -83,20 +83,33 @@ export class MongoDBService extends BaseDatabaseService {
   }
 
   /**
-   * 获取MongoDB集合的字段信息（文档结构，取一条样本推断）
+   * 获取MongoDB集合的字段信息（取有限样本推断字段并集）
    */
   async getColumns(dataSource: DataSource, database: string, table: string): Promise<ColumnEntity[]> {
     try {
       const db = this.nativeDb(dataSource, database);
-      const sample = await db.collection(table).findOne();
-      if (!sample) {
+      // 文档可以有不同的字段集；只取一条样本会让后插入的字段在表结构和跨库同步里消失。
+      const samples = await db.collection(table).find().limit(100).toArray();
+      if (samples.length === 0) {
         return [];
       }
 
-      const fields = Object.keys(sample);
+      const fields: string[] = [];
+      const types = new Map<string, string>();
+      for (const sample of samples) {
+        for (const field of Object.keys(sample)) {
+          const inferred = this.inferType(sample[field]);
+          const current = types.get(field);
+          if (!current) fields.push(field);
+          if (!current || current === 'null' || current === 'unknown') {
+            types.set(field, inferred);
+          }
+        }
+      }
+
       return fields.map(field => ({
         name: field,
-        type: this.inferType(sample[field]),
+        type: types.get(field) || 'unknown',
         nullable: true,
         defaultValue: undefined,
         isPrimary: field === '_id',

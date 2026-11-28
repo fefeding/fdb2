@@ -40,13 +40,12 @@ function installListener(): void {
 export function vscodeApiRequest(path: string, data?: any): Promise<any> {
     installListener();
     const id = ++seq;
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
+        // 统一以 { ret, msg, data } 包装体结算，与桌面端 request() 的契约一致；
+        // 旧实现的 reject 回调 resolve(undefined)，会让 base.ts 直接返回 undefined。
         pending.set(id, {
             resolve,
-            reject: (e) => {
-                resolve(undefined);
-                void e;
-            }
+            reject: (e) => resolve({ ret: 500, msg: e?.message || String(e), data: undefined })
         });
         // 数据可能含 Vue Proxy，先序列化为纯对象
         const plain = data != null ? JSON.parse(JSON.stringify(data)) : {};

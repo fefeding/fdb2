@@ -126,6 +126,35 @@ export class SAPHANADatabaseService extends BaseDatabaseService {
   }
 
   /**
+   * 获取已有表主键约束的真实名称。
+   *
+   * SAP HANA 的 CREATE 使用 `<table>_pkey` 命名主键，但历史表可能由其它工具建为任意名称；
+   * 生成 DROP CONSTRAINT 前从 SYS.CONSTRAINTS 回查，避免按默认名删除失败。
+   * 与 mssql.service.ts 的 getPrimaryKeyConstraintName 一致：查询失败直接抛出。
+   */
+  async getPrimaryKeyConstraintName(dataSource: DataSource, databaseName: string, tableName: string): Promise<string | null> {
+    const params: any[] = [tableName];
+    let schemaCondition = '';
+    if (databaseName) {
+      schemaCondition = 'AND SCHEMA_NAME = ?';
+      params.push(databaseName);
+    }
+    const result = await dataSource.query(`
+      SELECT
+        CONSTRAINT_NAME as name
+      FROM
+        SYS.CONSTRAINTS
+      WHERE
+        TABLE_NAME = ?
+        AND CONSTRAINT_TYPE = 'PRIMARY KEY'
+        ${schemaCondition}
+      ORDER BY
+        CONSTRAINT_NAME
+    `, params);
+    return result?.[0]?.name ?? null;
+  }
+
+  /**
    * 获取SAP HANA索引信息
    */
   async getIndexes(dataSource: DataSource, database: string, table: string): Promise<IndexEntity[]> {

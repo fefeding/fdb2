@@ -30,6 +30,46 @@ const routes = [
           needAuth: false
         }
       },
+      {
+        path: 'dashboard',
+        name: 'database-dashboard',
+        component: () => import('./index.vue'),
+        meta: {
+          titleKey: 'nav.databaseHome',
+          icon: 'bi-house',
+          needAuth: false
+        }
+      },
+      {
+        path: 'sql-query',
+        name: 'database-sql-query',
+        component: () => import('./components/sql-query-editor.vue'),
+        meta: {
+          titleKey: 'nav.sqlQuery',
+          icon: 'bi-terminal',
+          needAuth: false
+        }
+      },
+      {
+        path: 'query-history',
+        name: 'database-query-history',
+        component: () => import('./components/query-history.vue'),
+        meta: {
+          titleKey: 'queryHistory.title',
+          icon: 'bi-clock-history',
+          needAuth: false
+        }
+      },
+      {
+        path: 'monitor',
+        name: 'database-monitor',
+        component: () => import('./components/database-monitor.vue'),
+        meta: {
+          titleKey: 'monitor.title',
+          icon: 'bi-activity',
+          needAuth: false
+        }
+      },
     ]
   }
 ];

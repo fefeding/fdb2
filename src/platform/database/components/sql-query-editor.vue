@@ -6,13 +6,19 @@
         <span>SQL查询编辑器</span>
       </div>
       <div class="query-controls">
-        <select v-model="selectedConnection" class="connection-select">
+        <select v-model="selectedConnection" class="connection-select" @change="loadDatabases">
           <option value="">选择数据库连接</option>
           <option v-for="connection in connections" :key="connection.id" :value="connection.id">
             {{ connection.name }}
           </option>
         </select>
-        <button class="btn-run" @click="executeQuery" :disabled="!querySql || !selectedConnection">
+        <select v-model="selectedDatabase" class="connection-select database-select">
+          <option value="">{{ $t('sqlQueryEditor.defaultDatabase') }}</option>
+          <option v-for="database in databases" :key="database" :value="database">
+            {{ database }}
+          </option>
+        </select>
+        <button class="btn-run" @click="executeQuery" :disabled="!querySql || !selectedConnection || isExecuting">
           <i class="bi bi-play-fill"></i>
           <span>执行</span>
         </button>
@@ -29,6 +35,20 @@
           <span>保存</span>
         </button>
       </div>
+    </div>
+
+    <div class="saved-queries" v-if="savedQueries.length > 0">
+      <span class="saved-queries-label">{{ $t('sqlQueryEditor.savedQueries') }}</span>
+      <button
+        v-for="item in savedQueries"
+        :key="item.id"
+        class="saved-query-chip"
+        :title="item.description || item.sql"
+        @click="loadSavedQuery(item)"
+      >
+        <i class="bi bi-file-code"></i>
+        <span>{{ item.name }}</span>
+      </button>
     </div>
 
     <div class="query-editor-wrapper">
@@ -75,12 +95,12 @@
       </div>
     </div>
 
-    <div class="query-results" v-if="queryResults.length > 0 || queryError">
+    <div class="query-results" v-if="resultColumns.length > 0 || queryResults.length > 0 || queryError">
       <div class="results-header">
         <div class="results-info">
           <i class="bi bi-table"></i>
           <span>查询结果</span>
-          <span class="results-count" v-if="queryResults.length > 0">
+          <span class="results-count" v-if="resultColumns.length > 0 || queryResults.length > 0">
             ({{ queryResults.length }} 行)
           </span>
         </div>
@@ -116,10 +136,13 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(row, index) in sortedResults" :key="index">
-                <td v-for="column in columns" :key="column" :title="row[column]">
+              <tr v-for="(row, index) in paginatedResults" :key="index">
+                <td v-for="column in columns" :key="column" :title="formatCellValue(row[column])">
                   {{ formatCellValue(row[column]) }}
                 </td>
+              </tr>
+              <tr v-if="paginatedResults.length === 0">
+                <td :colspan="columns.length || 1" class="no-results">{{ $t('common.noData') }}</td>
               </tr>
             </tbody>
           </table>
@@ -167,16 +190,41 @@
 
 <script lang="ts" setup>
 import { ref, computed, onMounted, nextTick, watch } from 'vue';
-import { ConnectionService } from '@/service/database';
+import { useRoute } from 'vue-router';
+import { useI18n } from 'vue-i18n';
+import { ConnectionService, DatabaseService } from '@/service/database';
 import type { ConnectionEntity } from '@/typings/database';
+import { getVSCodeBridge, isVSCodeEnvironment } from '@/platform/vscode/bridge';
+import { exportDataToCSV } from '../utils/export';
 
 const connectionService = new ConnectionService();
+const databaseService = new DatabaseService();
+const route = useRoute();
+const { t } = useI18n();
+
+const SAVED_QUERIES_KEY = 'fdb2.savedQueries';
+const QUERY_HISTORY_KEY = 'fdb2.queryHistory';
+
+interface SavedQuery {
+  id: string;
+  name: string;
+  description: string;
+  sql: string;
+  connectionId: string;
+  database: string;
+  createdAt: string;
+}
 
 // 响应式数据
 const querySql = ref('');
 const selectedConnection = ref('');
+const selectedDatabase = ref('');
 const connections = ref<ConnectionEntity[]>([]);
+const databases = ref<string[]>([]);
 const queryResults = ref<any[]>([]);
+const resultColumns = ref<string[]>([]);
+const savedQueries = ref<SavedQuery[]>([]);
+const isExecuting = ref(false);
 const queryError = ref('');
 const currentLine = ref(1);
 const currentColumn = ref(1);
@@ -208,6 +256,7 @@ const lineCount = computed(() => {
 });
 
 const columns = computed(() => {
+  if (resultColumns.value.length > 0) return resultColumns.value;
   if (queryResults.value.length === 0) return [];
   return Object.keys(queryResults.value[0]);
 });
@@ -247,13 +296,82 @@ const paginatedResults = computed(() => {
 const sqlEditor = ref<HTMLTextAreaElement>();
 const lineNumbers = ref<HTMLDivElement>();
 
+// 持久化：桌面端用 localStorage，VSCode webview 用宿主 state
+function readPersisted(key: string, stateKey: string): any[] {
+  if (isVSCodeEnvironment()) {
+    const state = getVSCodeBridge().getState() || {};
+    return Array.isArray(state[stateKey]) ? state[stateKey] : [];
+  }
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    console.warn('读取本地数据失败:', e);
+    return [];
+  }
+}
+
+function writePersisted(key: string, stateKey: string, value: any[]) {
+  if (isVSCodeEnvironment()) {
+    const bridge = getVSCodeBridge();
+    bridge.setState({ ...(bridge.getState() || {}), [stateKey]: value });
+    return;
+  }
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (e) {
+    console.warn('保存本地数据失败:', e);
+  }
+}
+
+function getSqlType(sql: string): string {
+  const match = sql.trim().match(/^[A-Za-z]+/);
+  return match ? match[0].toUpperCase() : 'SQL';
+}
+
+function appendQueryHistory(record: Record<string, any>) {
+  const history = readPersisted(QUERY_HISTORY_KEY, 'queryHistory');
+  history.unshift(record);
+  writePersisted(QUERY_HISTORY_KEY, 'queryHistory', history.slice(0, 100));
+}
+
+function loadSavedQueries() {
+  savedQueries.value = readPersisted(SAVED_QUERIES_KEY, 'savedQueries')
+    .filter((item: any) => item && typeof item.sql === 'string')
+    .map((item: any) => ({
+      id: String(item.id || `${Date.now()}-${Math.random()}`),
+      name: String(item.name || t('sqlQueryEditor.unnamedQuery')),
+      description: String(item.description || ''),
+      sql: item.sql,
+      connectionId: String(item.connectionId || ''),
+      database: String(item.database || ''),
+      createdAt: String(item.createdAt || '')
+    }));
+}
+
 // 方法
 async function loadConnections() {
   try {
     const response = await connectionService.getAllConnections();
-    connections.value = response || [];
+    connections.value = (response as any)?.data || [];
   } catch (error) {
     console.error('加载连接列表失败:', error);
+  }
+}
+
+async function loadDatabases() {
+  databases.value = [];
+  selectedDatabase.value = '';
+  if (!selectedConnection.value) return;
+  try {
+    const response = await databaseService.getDatabases(String(selectedConnection.value));
+    const data = (response as any)?.data ?? response;
+    const list = data?.databases ?? (Array.isArray(data) ? data : []);
+    databases.value = Array.isArray(list)
+      ? list.map((db: any) => (typeof db === 'string' ? db : db?.name)).filter(Boolean)
+      : [];
+  } catch (error) {
+    console.error('加载数据库列表失败:', error);
   }
 }
 
@@ -301,7 +419,7 @@ function updateCursorInfo() {
   const lines = textBeforeCursor.split('\n');
   
   currentLine.value = lines.length;
-  currentColumn.value = lines[lines.length - 1].length + 1;
+  currentColumn.value = (lines[lines.length - 1] || '').length + 1;
 }
 
 function updateLineNumbers() {
@@ -332,29 +450,78 @@ function insertSnippet(snippet: any) {
 }
 
 async function executeQuery() {
-  if (!querySql.value.trim() || !selectedConnection.value) {
+  if (!querySql.value.trim() || !selectedConnection.value || isExecuting.value) {
     return;
   }
-  
+
+  const sql = querySql.value.trim();
+  const connectionId = String(selectedConnection.value);
+  const database = String(selectedDatabase.value || '') || undefined;
+  const connectionName = connections.value.find((c) => String(c.id) === connectionId)?.name || '';
+  const start = Date.now();
+
   queryError.value = '';
   queryResults.value = [];
-  
+  resultColumns.value = [];
+  currentPage.value = 1;
+  isExecuting.value = true;
+
   try {
-    // 这里需要调用实际的查询API
-    // const response = await databaseService.executeQuery(selectedConnection.value, querySql.value);
-    
-    // 模拟查询结果
-    const mockResults = [
-      { id: 1, name: '测试数据1', email: 'test1@example.com', created_at: '2024-01-01' },
-      { id: 2, name: '测试数据2', email: 'test2@example.com', created_at: '2024-01-02' },
-      { id: 3, name: '测试数据3', email: 'test3@example.com', created_at: '2024-01-03' }
-    ];
-    
-    queryResults.value = mockResults;
-    currentPage.value = 1;
-    
+    const response = await databaseService.executeQuery(connectionId, sql, database);
+    const envelope = (response as any)?.data ?? response;
+    const result = envelope?.columns ? envelope : (envelope?.data ?? envelope);
+    const rawColumns: any[] = Array.isArray(result?.columns) ? result.columns : [];
+    const rawRows: any[] = Array.isArray(result?.rows)
+      ? result.rows
+      : (Array.isArray(result) ? result : []);
+
+    const rows = rawRows.map((row: any) => {
+      if (!Array.isArray(row)) return row;
+      return rawColumns.reduce((obj: Record<string, any>, column: any, index: number) => {
+        obj[String(column)] = row[index];
+        return obj;
+      }, {});
+    });
+
+    resultColumns.value = rawColumns.map(String);
+    queryResults.value = rows;
+    if (resultColumns.value.length === 0 && rows.length > 0) {
+      resultColumns.value = Object.keys(rows[0] || {});
+    }
+
+    appendQueryHistory({
+      id: String(Date.now()),
+      type: getSqlType(sql),
+      sql,
+      timestamp: new Date().toISOString(),
+      executionTime: Date.now() - start,
+      status: 'success',
+      connectionId,
+      connectionName,
+      isFavorite: false,
+      affectedRows: 0,
+      returnedRows: rows.length,
+      resultPreview: {
+        columns: resultColumns.value,
+        data: rows.slice(0, 5)
+      }
+    });
   } catch (error: any) {
-    queryError.value = error.message || '查询执行失败';
+    queryError.value = error?.msg || error?.message || t('explorer.sqlExecuteFailed');
+    appendQueryHistory({
+      id: String(Date.now()),
+      type: getSqlType(sql),
+      sql,
+      timestamp: new Date().toISOString(),
+      executionTime: Date.now() - start,
+      status: 'failed',
+      connectionId,
+      connectionName,
+      isFavorite: false,
+      errorMessage: queryError.value
+    });
+  } finally {
+    isExecuting.value = false;
   }
 }
 
@@ -383,6 +550,7 @@ function clearQuery() {
 
 function clearResults() {
   queryResults.value = [];
+  resultColumns.value = [];
   queryError.value = '';
 }
 
@@ -404,10 +572,8 @@ function exportResults() {
     headers[col] = col;
   });
 
-  // 使用导出工具
-  import('../utils/export').then(({ exportDataToCSV }) => {
-    exportDataToCSV(queryResults.value, headers, `query_results_${new Date().getTime()}.csv`);
-  });
+  // 使用导出工具（静态导入，兼容 VSCode IIFE webview 构建）
+  exportDataToCSV(queryResults.value, headers, `query_results_${new Date().getTime()}.csv`);
 }
 
 function formatCellValue(value: any): string {
@@ -474,15 +640,35 @@ function closeSaveDialog() {
 }
 
 function confirmSave() {
-  // 保存查询逻辑
-  console.log('保存查询:', {
-    name: queryName.value,
-    description: queryDescription.value,
+  if (!queryName.value.trim()) return;
+  const record: SavedQuery = {
+    id: String(Date.now()),
+    name: queryName.value.trim(),
+    description: queryDescription.value.trim(),
     sql: querySql.value,
-    connectionId: selectedConnection.value
-  });
-  
+    connectionId: String(selectedConnection.value || ''),
+    database: String(selectedDatabase.value || ''),
+    createdAt: new Date().toISOString()
+  };
+  const existing = readPersisted(SAVED_QUERIES_KEY, 'savedQueries');
+  const next = [record, ...existing.filter((item: any) => item?.name !== record.name)];
+  writePersisted(SAVED_QUERIES_KEY, 'savedQueries', next.slice(0, 50));
+  loadSavedQueries();
   closeSaveDialog();
+}
+
+async function loadSavedQuery(item: SavedQuery) {
+  querySql.value = item.sql;
+  if (item.connectionId) {
+    selectedConnection.value = item.connectionId;
+    await loadDatabases();
+  }
+  if (item.database) selectedDatabase.value = item.database;
+  queryError.value = '';
+  nextTick(() => {
+    updateCursorInfo();
+    sqlEditor.value?.focus();
+  });
 }
 
 function nextPage() {
@@ -498,8 +684,22 @@ function prevPage() {
 }
 
 // 生命周期
-onMounted(() => {
-  loadConnections();
+onMounted(async () => {
+  await loadConnections();
+  loadSavedQueries();
+
+  // 支持从查询历史「重新执行」跳转过来时带入 SQL / 连接 / 数据库
+  const sql = route.query.sql;
+  if (typeof sql === 'string' && sql) querySql.value = sql;
+  const connectionId = route.query.connectionId;
+  if (typeof connectionId === 'string' && connectionId) {
+    selectedConnection.value = connectionId;
+    await loadDatabases();
+  }
+  const database = route.query.database;
+  if (typeof database === 'string' && database) selectedDatabase.value = database;
+
+  nextTick(() => updateCursorInfo());
 });
 
 // 监听查询文本变化
@@ -598,6 +798,52 @@ watch(querySql, () => {
   background: #8b5cf6 !important;
   color: var(--db-on-accent) !important;
   border: none !important;
+}
+
+.database-select {
+  min-width: 140px;
+}
+
+.saved-queries {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 1.5rem;
+  background: var(--db-bg-soft3);
+  border-bottom: 1px solid var(--db-border);
+  overflow-x: auto;
+}
+
+.saved-queries-label {
+  font-size: 0.75rem;
+  color: var(--db-text-muted);
+  white-space: nowrap;
+}
+
+.saved-query-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--db-border-light);
+  border-radius: 999px;
+  background: var(--db-surface);
+  color: var(--db-text-body);
+  font-size: 0.75rem;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.2s ease;
+}
+
+.saved-query-chip:hover {
+  color: #667eea;
+  border-color: #667eea;
+}
+
+.no-results {
+  text-align: center;
+  color: var(--db-text-muted);
+  padding: 1.5rem !important;
 }
 
 .query-editor-wrapper {

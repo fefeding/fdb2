@@ -141,7 +141,7 @@ export class SQLiteService extends BaseDatabaseService {
     const result = await dataSource.query(`
       SELECT sql as definition
       FROM sqlite_master 
-      WHERE type = 'view' AND name = $1
+      WHERE type = 'view' AND name = ?
     `, [viewName]);
 
     return result[0]?.definition || '';
@@ -279,7 +279,10 @@ export class SQLiteService extends BaseDatabaseService {
       }
       
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const backupFile = path.join(backupPath, `${databaseName}_${timestamp}.db`);
+      // databaseName 在 SQLite 连接里本身可能是绝对路径，不能直接参与 path.join，
+      // 否则会在备份目录下拼出 /tmp/.../Users/... 这样的嵌套路径。
+      const sourceName = path.basename(dbPath, path.extname(dbPath)).replace(/[^A-Za-z0-9._-]/g, '_') || 'sqlite';
+      const backupFile = path.join(backupPath, `${sourceName}_${timestamp}.db`);
       
       // 复制数据库文件
       fs.copyFileSync(dbPath, backupFile);

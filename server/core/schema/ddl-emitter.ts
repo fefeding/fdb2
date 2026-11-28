@@ -51,7 +51,45 @@ function esc(s: string): string {
 
 // ---------------------------------------------------------------- 类型与默认值渲染
 
+/**
+ * ClickHouse 的数据类型名区分大小写（Int32 合法，INT32 会报 UNKNOWN_TYPE）。
+ * canonical 化为了跨方言比较会把基础类型统一转大写，渲染 SQL 时必须按方言恢复规范写法。
+ */
+const CLICKHOUSE_TYPE_CASE: Record<string, string> = {
+  INT8: 'Int8',
+  UINT8: 'UInt8',
+  INT16: 'Int16',
+  UINT16: 'UInt16',
+  INT32: 'Int32',
+  UINT32: 'UInt32',
+  INT64: 'Int64',
+  UINT64: 'UInt64',
+  FLOAT32: 'Float32',
+  FLOAT64: 'Float64',
+  DECIMAL: 'Decimal',
+  STRING: 'String',
+  FIXEDSTRING: 'FixedString',
+  DATE: 'Date',
+  DATETIME: 'DateTime',
+  DATETIME64: 'DateTime64',
+  BOOL: 'Bool',
+  UUID: 'UUID',
+  ARRAY: 'Array',
+  MAP: 'Map',
+  LOWCARDINALITY: 'LowCardinality'
+};
 
+function normalizeClickHouseType(type: string): string {
+  const upper = type.toUpperCase();
+  const exact = CLICKHOUSE_TYPE_CASE[upper];
+  if (exact) return exact;
+  // Array(String) / Map(String, UInt64) / LowCardinality(String) 等复合类型，
+  // canonical 化会把非数字参数的整串原样保留，这里只替换其中的类型名。
+  if (/[(']/.test(type)) {
+    return type.replace(/\b[A-Za-z][A-Za-z0-9_]*\b/g, token => CLICKHOUSE_TYPE_CASE[token.toUpperCase()] ?? token);
+  }
+  return type;
+}
 
 /**
  * CanonicalColumn → 类型串（canonical 化的逆投影；自定义类型全串原样）
@@ -60,8 +98,9 @@ function esc(s: string): string {
  * 否则会生成 `VARCHAR` 这类非法类型（ER_PARSE_ERROR）。默认参数见 type-defaults。
  */
 export function renderType(col: CanonicalColumn, kind: DialectKind): string {
+  const baseType = kind === 'clickhouse' ? normalizeClickHouseType(col.baseType) : col.baseType;
   // 含 '(' 或引号 → canonicalizeType 判定为自定义全串（ENUM('a','b') 等），原样输出
-  if (/[(']/.test(col.baseType)) return col.baseType;
+  if (/[(']/.test(baseType)) return baseType;
 
   let length = col.length;
   let precision = col.precision;
@@ -69,7 +108,7 @@ export function renderType(col: CanonicalColumn, kind: DialectKind): string {
 
   // 三项都没指定时才套默认；已填任意一项即尊重用户显式输入
   if (length === undefined && precision === undefined && scale === undefined) {
-    const d = typeParamDefault(kind, col.baseType);
+    const d = typeParamDefault(kind, baseType);
     if (d) {
       if (d.length !== undefined) length = d.length;
       if (d.precision !== undefined) precision = d.precision;
@@ -78,11 +117,11 @@ export function renderType(col: CanonicalColumn, kind: DialectKind): string {
   }
 
   if (precision !== undefined && scale !== undefined) {
-    return `${col.baseType}(${precision},${scale})`;
+    return `${baseType}(${precision},${scale})`;
   }
-  if (precision !== undefined) return `${col.baseType}(${precision})`;
-  if (length !== undefined) return `${col.baseType}(${length})`;
-  return col.baseType;
+  if (precision !== undefined) return `${baseType}(${precision})`;
+  if (length !== undefined) return `${baseType}(${length})`;
+  return baseType;
 }
 
 /** literal 是否按数字/布尔裸输出（不加引号） */
@@ -162,10 +201,10 @@ const CAPS: Record<DialectKind, DdlCapability> = {
     createStrategy: 'driver'
   },
   sap: {
-    createTable: true, alterTable: false, dropTable: true, renameTable: true,
-    alterColumn: false, renameColumn: false, alterPrimaryKey: false,
-    tableComment: false, columnComment: false,
-    alterStrategy: 'unsupported', quoteStyle: 'double'
+    createTable: true, alterTable: true, dropTable: true, renameTable: true,
+    alterColumn: true, renameColumn: true, alterPrimaryKey: true,
+    tableComment: true, columnComment: true,
+    alterStrategy: 'native', quoteStyle: 'double'
   },
   clickhouse: {
     createTable: true, alterTable: true, dropTable: true, renameTable: true,
@@ -184,9 +223,12 @@ export function ddlCapabilities(kind: DialectKind): DdlCapability {
  * 生成 ALTER 所需的、无法从变更集推断的运行时信息。
  * mssqlPkConstraintName：SQL Server 主键约束名是自动生成的（PK__<table>__<hash>），
  * 必须回查系统表获得；缺失时 DROP CONSTRAINT 必然失败，由调用方先判为错误。
+ * sapPkConstraintName：已有 SAP HANA 表的主键约束名可从 SYS.CONSTRAINTS 回查，
+ * 优先于默认的 `<table>_pkey`（CREATE 使用该默认名）。
  */
 export interface AlterDdlOptions {
   mssqlPkConstraintName?: string;
+  sapPkConstraintName?: string;
 }
 
 // ---------------------------------------------------------------- ALTER 主入口
@@ -227,6 +269,8 @@ export function emitAlterDdl(
       return emitOracleAlter(cs, desired);
     case 'mssql':
       return emitMssqlAlter(cs, desired, opts?.mssqlPkConstraintName);
+    case 'sap':
+      return emitSapAlter(cs, desired, opts?.sapPkConstraintName);
     case 'clickhouse':
       return emitClickHouseAlter(cs, desired);
     default:
@@ -452,12 +496,94 @@ function emitSapCreate(table: CanonicalTable, name: string): string {
     return def;
   });
   if (table.primaryKey.length > 0) {
-    defs.push(`PRIMARY KEY (${table.primaryKey.map(q).join(', ')})`);
+    // 与 ALTER 的 DROP/ADD CONSTRAINT 对称：显式命名约束，后续改主键可直接按同名回查
+    defs.push(`CONSTRAINT ${q(`${name}_pkey`)} PRIMARY KEY (${table.primaryKey.map(q).join(', ')})`);
   }
   // 表注释为 HANA 的表级 COMMENT 后缀（对齐旧方言 createTable 行为）
   let sql = `CREATE COLUMN TABLE ${q(name)} (\n  ${defs.join(',\n  ')}\n)`;
   if (table.comment) sql += ` COMMENT '${esc(table.comment)}'`;
   return sql;
+}
+
+/**
+ * SAP HANA 原生 ALTER。与 CREATE COLUMN TABLE 保持同一套类型/默认值渲染，
+ * HANA 的列定义变更统一使用 ALTER TABLE ... ALTER (...)，主键用命名约束。
+ * 注意：HANA 不支持在 ALTER 中切换 IDENTITY 属性——新增列保留 IDENTITY；
+ * 已有自增列只下发 COMMENT ON COLUMN，type/nullable/default/autoIncrement 等
+ * 非注释变化跳过破坏性 ALTER TABLE ... ALTER (...)，避免丢掉或拒绝修改 IDENTITY。
+ */
+function emitSapAlter(
+  cs: TableChangeSet,
+  desired: CanonicalTable,
+  pkConstraintName?: string
+): string[] {
+  const q = (n: string) => quote('sap', n);
+  const out: string[] = [];
+  const byName = new Map(desired.columns.map((c) => [c.name, c]));
+  const table = cs.rename ? cs.rename.from : desired.name;
+
+  if (cs.comment) {
+    out.push(`COMMENT ON TABLE ${q(table)} IS '${esc(cs.comment.to)}'`);
+  }
+
+  const columnDef = (col: CanonicalColumn, includeAutoIncrement: boolean): string => {
+    let def = `${q(col.name)} ${renderType(col, 'sap')}`;
+    const dv = renderDefault(col);
+    if (!col.nullable) def += ' NOT NULL';
+    if (dv !== null) def += ` DEFAULT ${dv}`;
+    if (includeAutoIncrement && col.effectiveAutoIncrement) {
+      def += ' GENERATED BY DEFAULT AS IDENTITY';
+    }
+    return def;
+  };
+
+  for (const r of cs.renamed) {
+    out.push(`ALTER TABLE ${q(table)} RENAME COLUMN ${q(r.from)} TO ${q(r.to)}`);
+    const after = byName.get(r.to);
+    if (after && r.definitionChanged) {
+      // 自增列不能通过 ALTER 重建列定义；注释是可独立下发的，非注释属性只能跳过
+      if (!after.effectiveAutoIncrement) {
+        out.push(`ALTER TABLE ${q(table)} ALTER (${columnDef(after, false)})`);
+      }
+      if (r.modifiedFields.includes('comment')) {
+        out.push(`COMMENT ON COLUMN ${q(table)}.${q(after.name)} IS '${esc(after.comment)}'`);
+      }
+    }
+  }
+
+  for (const col of cs.added) {
+    out.push(`ALTER TABLE ${q(table)} ADD (${columnDef(col, true)})`);
+    if (col.comment) {
+      out.push(`COMMENT ON COLUMN ${q(table)}.${q(col.name)} IS '${esc(col.comment)}'`);
+    }
+  }
+
+  for (const m of cs.modified) {
+    // before/after 任一侧带 IDENTITY 都不能走 ALTER：HANA 不支持在该语句中增删 IDENTITY
+    if (!m.after.effectiveAutoIncrement && !m.before.effectiveAutoIncrement) {
+      out.push(`ALTER TABLE ${q(table)} ALTER (${columnDef(m.after, false)})`);
+    }
+    if (m.fields.includes('comment')) {
+      out.push(`COMMENT ON COLUMN ${q(table)}.${q(m.after.name)} IS '${esc(m.after.comment)}'`);
+    }
+  }
+
+  for (const name of cs.dropped) {
+    out.push(`ALTER TABLE ${q(table)} DROP COLUMN ${q(name)}`);
+  }
+
+  if (cs.primaryKey) {
+    const constraint = q(pkConstraintName || `${table}_pkey`);
+    if (cs.primaryKey.from.length > 0) out.push(`ALTER TABLE ${q(table)} DROP CONSTRAINT ${constraint}`);
+    if (cs.primaryKey.to.length > 0) {
+      out.push(`ALTER TABLE ${q(table)} ADD CONSTRAINT ${constraint} PRIMARY KEY (${cs.primaryKey.to.map(q).join(', ')})`);
+    }
+  }
+
+  if (cs.rename) {
+    out.push(`RENAME TABLE ${q(cs.rename.from)} TO ${q(cs.rename.to)}`);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- MySQL

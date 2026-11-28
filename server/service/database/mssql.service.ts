@@ -529,7 +529,7 @@ export class SQLServerService extends BaseDatabaseService {
       
       while (hasMoreData) {
         // 分批查询数据（SQL Server 使用 OFFSET FETCH 语法）
-        const query = `SELECT * FROM ${this.quoteIdentifier(databaseName)}.${this.quoteIdentifier(tableName)} ORDER BY (SELECT NULL) OFFSET ${offset} ROWS FETCH NEXT ${batchSize} ROWS ONLY`;
+        const query = `SELECT * FROM ${this.quoteIdentifier(databaseName)}.[dbo].${this.quoteIdentifier(tableName)} ORDER BY (SELECT NULL) OFFSET ${offset} ROWS FETCH NEXT ${batchSize} ROWS ONLY`;
         const data = await dataSource.query(query);
         
         if (data.length === 0) {
@@ -574,7 +574,7 @@ export class SQLServerService extends BaseDatabaseService {
             return String(value);
           });
           
-          batchSql += `INSERT INTO ${this.quoteIdentifier(databaseName)}.${this.quoteIdentifier(tableName)} (${columnNames.map(col => this.quoteIdentifier(col)).join(', ')}) VALUES (${values.join(', ')});\n`;
+          batchSql += `INSERT INTO ${this.quoteIdentifier(databaseName)}.[dbo].${this.quoteIdentifier(tableName)} (${columnNames.map(col => this.quoteIdentifier(col)).join(', ')}) VALUES (${values.join(', ')});\n`;
         });
         
         // 追加写入文件
@@ -620,7 +620,7 @@ export class SQLServerService extends BaseDatabaseService {
       
       while (hasMoreData) {
         // 分批查询数据（SQL Server 使用 OFFSET FETCH 语法）
-        const query = `SELECT * FROM ${this.quoteIdentifier(databaseName)}.${this.quoteIdentifier(tableName)} ORDER BY (SELECT NULL) OFFSET ${offset} ROWS FETCH NEXT ${batchSize} ROWS ONLY`;
+        const query = `SELECT * FROM ${this.quoteIdentifier(databaseName)}.[dbo].${this.quoteIdentifier(tableName)} ORDER BY (SELECT NULL) OFFSET ${offset} ROWS FETCH NEXT ${batchSize} ROWS ONLY`;
         const data = await dataSource.query(query);
         
         if (data.length === 0) {
@@ -701,7 +701,7 @@ export class SQLServerService extends BaseDatabaseService {
       
       while (hasMoreData) {
         // 分批查询数据（SQL Server 使用 OFFSET FETCH 语法）
-        const query = `SELECT * FROM ${this.quoteIdentifier(databaseName)}.${this.quoteIdentifier(tableName)} ORDER BY (SELECT NULL) OFFSET ${offset} ROWS FETCH NEXT ${batchSize} ROWS ONLY`;
+        const query = `SELECT * FROM ${this.quoteIdentifier(databaseName)}.[dbo].${this.quoteIdentifier(tableName)} ORDER BY (SELECT NULL) OFFSET ${offset} ROWS FETCH NEXT ${batchSize} ROWS ONLY`;
         const data = await dataSource.query(query);
         
         if (data.length === 0) {

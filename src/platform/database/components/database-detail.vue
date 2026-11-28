@@ -65,15 +65,15 @@
             <i class="bi bi-gear"></i> {{ $t('databaseDetail.procedures') }}
           </button>
         </li>
-        <!-- <li class="nav-item">
+        <li class="nav-item" v-if="!isDocDb">
           <button 
             class="nav-link" 
             :class="{ active: activeTab === 'functions' }"
             @click="activeTab = 'functions'"
           >
-            <i class="bi bi-code-slash"></i> 函数
+            <i class="bi bi-code-slash"></i> {{ $t('databaseDetail.functions') }}
           </button>
-        </li> -->
+        </li>
         <!-- SQL 执行器：文档型数据库无 SQL，后续由「文档查询/聚合」面板替代 -->
         <li class="nav-item" v-if="!isDocDb">
           <button 
@@ -285,11 +285,47 @@
           </div>
         </div>
 
-        <!-- 函数标签页 -->
+        <!-- 函数标签页（只读：复用存储过程接口，只展示 FUNCTION 类型的对象） -->
         <div v-show="activeTab === 'functions'" class="tab-panel">
-          <div class="empty-state">
+          <div class="functions-actions mb-3">
+            <button class="btn btn-outline-primary btn-sm" @click="refreshFunctions">
+              <i class="bi bi-arrow-clockwise"></i> {{ $t('common.refresh') }}
+            </button>
+          </div>
+
+          <div class="functions-grid" v-if="functions.length > 0">
+            <div
+              v-for="func in functions"
+              :key="func.name"
+              class="function-card"
+            >
+              <div class="card-header">
+                <div class="function-icon">
+                  <i class="bi bi-code-slash"></i>
+                </div>
+                <div class="function-info">
+                  <div class="function-name">{{ func.name }}</div>
+                  <div class="function-comment" v-if="func.comment">{{ func.comment }}</div>
+                  <div class="function-type" v-if="func.type">
+                    <span class="badge bg-info">{{ func.type }}</span>
+                    <span class="badge bg-secondary ms-1" v-if="func.returnType">{{ func.returnType }}</span>
+                  </div>
+                </div>
+              </div>
+              <div class="card-body">
+                <div class="function-actions">
+                  <button class="btn btn-sm btn-outline-primary" @click="showFunctionDefinition(func)">
+                    <i class="bi bi-eye"></i> {{ $t('databaseDetail.viewFunctionDefinition') }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 空状态 -->
+          <div v-else class="empty-state">
             <i class="bi bi-code-slash"></i>
-            <p>{{ $t('databaseDetail.functionInDev') }}</p>
+            <p>{{ $t('databaseDetail.noFunction') }}</p>
           </div>
         </div>
 
@@ -420,7 +456,25 @@
         </div>
       </div>
     </div>
-    
+
+    <!-- 函数定义（只读） -->
+    <div v-if="functionDefinitionVisible" class="modal fade show d-block" style="background: rgba(0,0,0,0.5);">
+      <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+          <div class="modal-header">
+            <h5 class="modal-title">{{ $t('databaseDetail.viewFunctionDefinitionTitle', { name: viewingFunction?.name }) }}</h5>
+            <button type="button" class="btn-close" @click="closeFunctionDefinitionModal"></button>
+          </div>
+          <div class="modal-body">
+            <pre class="function-definition">{{ viewingFunctionDefinition }}</pre>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" @click="closeFunctionDefinitionModal">{{ $t('common.close') }}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- 表结构编辑器 -->
     <TableEditor
       :visible="showTableEditor"
@@ -485,6 +539,12 @@ const editingView = ref<any>(null);
 // 存储过程相关
 const procedures = ref<any[]>([]);
 const editingProcedure = ref<any>(null);
+
+// 函数相关（只读）
+const functions = ref<any[]>([]);
+const functionDefinitionVisible = ref(false);
+const viewingFunction = ref<any>(null);
+const viewingFunctionDefinition = ref('');
 
 // 表编辑器相关
 const showTableEditor = ref(false);
@@ -617,6 +677,7 @@ onMounted(() => {
   if (props.connection?.id && props.database) {
     loadViews();
     loadProcedures();
+    loadFunctions();
   }
 });
 
@@ -626,6 +687,7 @@ watch(() => [props.connection?.id, props.database], () => {
   if (props.connection?.id && props.database) {
     loadViews();
     loadProcedures();
+    loadFunctions();
   }
 });
 
@@ -766,6 +828,52 @@ async function loadProcedures() {
 
 async function refreshProcedures() {
   await loadProcedures();
+}
+
+/**
+ * 加载函数列表：复用 getProcedures，按 type 过滤出 FUNCTION。
+ * CockroachDB/SAP 等方言的 getProcedures 只返回函数且不带 type，因此无 type 的行按函数处理。
+ */
+async function loadFunctions() {
+  if (!props.connection?.id) return;
+
+  try {
+    const result = await databaseService.getProcedures(props.connection.id, props.database);
+    const rows = result.data || [];
+    functions.value = rows.filter((row: any) => {
+      const type = row?.type == null ? '' : String(row.type).trim().toUpperCase();
+      return type ? type.includes('FUNCTION') : true;
+    });
+  } catch (error) {
+    console.error('加载函数失败:', error);
+    functions.value = [];
+  }
+}
+
+async function refreshFunctions() {
+  await loadFunctions();
+}
+
+async function showFunctionDefinition(func: any) {
+  try {
+    const result = await databaseService.getProcedureDefinition(props.connection?.id || '', props.database, func.name);
+    const definition = extractDefinition(result);
+    viewingFunction.value = func;
+    viewingFunctionDefinition.value = definition;
+    functionDefinitionVisible.value = true;
+    if (!definition) {
+      modal.warning(t('databaseDetail.getProcedureDefFailed'));
+    }
+  } catch (error) {
+    console.error('获取函数定义失败:', error);
+    modal.error(t('databaseDetail.getProcedureDefFailed'));
+  }
+}
+
+function closeFunctionDefinitionModal() {
+  functionDefinitionVisible.value = false;
+  viewingFunction.value = null;
+  viewingFunctionDefinition.value = '';
 }
 
 function showCreateProcedureModal() {
@@ -1268,14 +1376,14 @@ function handleExecuteSQL(sql: string) {
   opacity: 0.5;
 }
 
-/* 视图和存储过程卡片样式 */
-.views-grid, .procedures-grid {
+/* 视图、存储过程和函数卡片样式 */
+.views-grid, .procedures-grid, .functions-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 8px;
 }
 
-.view-card, .procedure-card {
+.view-card, .procedure-card, .function-card {
   background: var(--db-bg-soft2);
   border: 1px solid var(--db-border);
   border-radius: 6px;
@@ -1283,14 +1391,14 @@ function handleExecuteSQL(sql: string) {
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
-.view-card:hover, .procedure-card:hover {
+.view-card:hover, .procedure-card:hover, .function-card:hover {
   border-color: var(--db-primary-color);
   background: var(--db-bg-soft);
   box-shadow: none;
   transform: none;
 }
 
-.view-card .card-header, .procedure-card .card-header {
+.view-card .card-header, .procedure-card .card-header, .function-card .card-header {
   background: var(--db-bg-soft);
   padding: 8px 10px;
   display: flex;
@@ -1298,7 +1406,7 @@ function handleExecuteSQL(sql: string) {
   gap: 0.5rem;
 }
 
-.view-icon, .procedure-icon {
+.view-icon, .procedure-icon, .function-icon {
   width: 26px;
   height: 26px;
   font-size: 0.8125rem;
@@ -1311,48 +1419,59 @@ function handleExecuteSQL(sql: string) {
   flex-shrink: 0;
 }
 
-.procedure-icon {
+.procedure-icon, .function-icon {
   background: var(--db-warning-bg);
   color: var(--db-warning-color);
 }
 
-.view-name, .procedure-name {
+.view-name, .procedure-name, .function-name {
   font-size: 0.8125rem;
   font-weight: 500;
   color: var(--db-dark-color);
   margin-bottom: 0.125rem;
 }
 
-.view-comment, .procedure-comment {
+.view-comment, .procedure-comment, .function-comment {
   font-size: 0.6875rem;
   color: var(--db-text-muted);
   margin-bottom: 0.375rem;
   line-height: 1.4;
 }
 
-.procedure-type {
+.procedure-type, .function-type {
   display: flex;
   gap: 0.25rem;
   flex-wrap: wrap;
 }
 
-.view-card .card-body, .procedure-card .card-body {
+.view-card .card-body, .procedure-card .card-body, .function-card .card-body {
   padding: 8px 10px;
 }
 
-.view-actions, .procedure-actions {
+.view-actions, .procedure-actions, .function-actions {
   display: flex;
   gap: 0.375rem;
 }
 
 /* 操作栏：无底色无边框，只是一行工具按钮（对齐 VSCode 插件的 Create Table / Refresh） */
-.views-actions, .procedures-actions, .tables-actions {
+.views-actions, .procedures-actions, .functions-actions, .tables-actions {
   display: flex;
   gap: 0.375rem;
   margin-bottom: 10px;
   padding: 0;
   background: transparent;
   border-radius: 0;
+}
+
+.function-definition {
+  margin: 0;
+  max-height: 60vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--db-dark-color);
 }
 
 /* 模态框样式 */

@@ -3,6 +3,7 @@
   "extension.description": "VS Code 数据库客户端 / SQL 编辑器：支持 MySQL、PostgreSQL、SQLite、SQL Server、MongoDB、Oracle、ClickHouse、CockroachDB、SAP HANA，可浏览表结构、执行查询、编辑数据、导出 CSV，免费开源。",
   "viewContainer.dbtool.title": "数据库工具",
   "view.databaseExplorer.name": "数据库连接",
+  "command.openExplorer.title": "打开数据库工作台",
   "command.addConnection.title": "添加连接",
   "command.refreshConnections.title": "刷新连接",
   "command.openQueryPanel.title": "新建查询",

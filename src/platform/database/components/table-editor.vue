@@ -161,7 +161,11 @@
                           type="checkbox" 
                           class="form-check-input"
                           :disabled="!column.isPrimary || !supportsAutoIncrement(column)"
-                          :title="supportsAutoIncrement(column) ? '自增列将作为唯一主键' : undefined"
+                          :title="supportsAutoIncrement(column)
+                            ? '自增列将作为唯一主键'
+                            : (props.connection?.type === 'clickhouse'
+                              ? 'ClickHouse 不支持自增字段，可在默认值中使用 rowNumberInAllBlocks() 等表达式模拟'
+                              : '当前类型不支持自增')"
                           @change="onAutoIncrementChange(column, index)"
                         >
                       </div>
@@ -322,7 +326,13 @@ function parseColumnType(typeStr: string): { baseType: string; length?: string; 
 
   if (!typeStr) return result;
 
-  const match = typeStr.match(/^([a-zA-Z\s]+)\(([^)]+)\)$/);
+  // ARRAY(STRING) 这类复合类型的参数不是数字，必须整体保留，不能按括号拆成长度。
+  const trimmed = typeStr.trim();
+  const exact = columnTypes.value.find(t => t.name.toUpperCase() === trimmed.toUpperCase());
+  if (exact) return { baseType: exact.name };
+
+  // 类型名可能含数字/下划线（ClickHouse 的 INT32、DATETIME64 等）
+  const match = trimmed.match(/^([a-zA-Z][a-zA-Z0-9_\s]*)\(([^)]+)\)$/);
   if (match) {
     result.baseType = (match[1] as string).trim().toUpperCase();
     const params = (match[2] as string).split(',').map((s: string) => s.trim());

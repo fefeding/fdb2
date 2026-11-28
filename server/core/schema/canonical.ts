@@ -17,7 +17,10 @@ const PRECISION_TYPES = new Set(['DECIMAL', 'NUMERIC', 'DEC', 'NUMBER']);
 /** 支持自增的整数族类型（首个 token 匹配） */
 const AUTO_INCREMENT_TOKENS = new Set([
   'INT', 'INTEGER', 'BIGINT', 'SMALLINT', 'TINYINT', 'MEDIUMINT',
-  'SERIAL', 'BIGSERIAL', 'SMALLSERIAL'
+  'SERIAL', 'BIGSERIAL', 'SMALLSERIAL',
+  // Oracle 的 IDENTITY 可建在任意数值列上（NUMBER/FLOAT 等），渲染端已按方言校验类型。
+  'NUMBER', 'NUMERIC', 'DECIMAL', 'DEC', 'FLOAT', 'DOUBLE', 'REAL',
+  'BINARY_FLOAT', 'BINARY_DOUBLE'
 ]);
 /** 无括号也按表达式处理的默认值关键字 */
 const EXPRESSION_KEYWORDS = new Set([

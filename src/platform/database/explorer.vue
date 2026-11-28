@@ -15,6 +15,14 @@
             <button class="btn btn-sm btn-outline-success" @click="showAddConnectionModal" :title="$t('explorer.addConnection')">
               <i class="bi bi-plus"></i>
             </button>
+            <button
+              class="btn btn-sm btn-outline-secondary"
+              @click="showImportExport = true"
+              :disabled="!selectedConnection"
+              title="数据导入 / 导出"
+            >
+              <i class="bi bi-arrow-left-right"></i>
+            </button>
           </div>
         </div>
         
@@ -180,7 +188,6 @@
           @test-connection="handleTestConnection"
           @edit-connection="handleEditConnection"
           @refresh-all="handleRefreshAll"
-          @open-sql-query="handleOpenSqlQuery"
           @create-database="handleCreateDatabase"
         />
 
@@ -194,7 +201,6 @@
           :loading="loadingDatabases.has(`${selectedConnection.id}-${selectedDatabase}`)"
           @select-table="selectTable"
           @refresh-database="handleRefreshDatabase"
-          @create-table="handleCreateTable"
           @execute-sql="handleExecuteSql"
           @navigate-connection="goToConnection"
         />
@@ -214,11 +220,7 @@
           @refresh-data="refreshTableData"
           @refresh-database="handleRefreshDatabase"
           @refresh-structure="handleRefreshStructure"
-          @insert-data="handleInsertData"
-          @export-table="handleExportTable"
           @truncate-table="handleTruncateTable"
-          @edit-row="handleEditRow"
-          @delete-row="handleDeleteRow"
           @execute-sql="handleExecuteSql"
           @navigate-connection="goToConnection"
           @navigate-database="goToDatabase"
@@ -242,7 +244,15 @@
     
     <!-- 连接编辑器 -->
     <ConnectionEditor ref="connectionEditorRef" @saved="onConnectionSaved" />
-    
+
+    <!-- 数据导入 / 导出（从侧边栏入口打开） -->
+    <div v-if="showImportExport" class="imex-backdrop" @click.self="showImportExport = false">
+      <div class="imex-dialog">
+        <button class="imex-close" title="关闭" @click="showImportExport = false">×</button>
+        <DataImportExport :initial-connection-id="selectedConnection?.id || ''" />
+      </div>
+    </div>
+
     <!-- Toast -->
     <Toast ref="toastRef" />
   </div>
@@ -260,6 +270,7 @@ import Loading from '@/components/loading/index.vue';
 import ConnectionDetail from './components/connection-detail.vue';
 import DatabaseDetail from './components/database-detail.vue';
 import TableDetail from './components/table-detail.vue';
+import DataImportExport from './components/data-import-export.vue';
 import { pickTables } from './utils/table';
 import { isDocumentDb } from '@/typings/database-types';
 import { modal } from '@/utils/modal';
@@ -280,6 +291,8 @@ const connections = ref<ConnectionEntity[]>([]);
 const selectedConnection = ref<ConnectionEntity | null>(null);
 const selectedDatabase = ref<string>('');
 const selectedTable = ref<TableEntity | null>(null);
+// 批量导入 / 导出弹窗
+const showImportExport = ref(false);
 
 // 树形展开状态
 const expandedConnections = ref(new Set<string>());
@@ -805,11 +818,6 @@ function handleCreateDatabase() {
   }
 }
 
-function handleOpenSqlQuery(connection: ConnectionEntity) {
-  // TODO: 打开SQL查询界面
-  showToast(t('common.tip'), t('explorer.sqlQueryInDev'), 'info');
-}
-
 function refreshAll() {
   databaseCache.value.clear();
   tableCache.value.clear();
@@ -943,9 +951,9 @@ async function deleteDatabase(connection: ConnectionEntity, database: string) {
       isGlobalLoading.value = true;
       loadingMessage.value = t('explorer.deletingDatabase', { name: database });
       
-      // 执行删除数据库的SQL
-      const deleteSql = `DROP DATABASE \`${database}\``;
-      const result = await databaseService.executeQuery(connection.id, deleteSql);
+      // 走后端 dropDatabase 路由：各方言的 DROP DATABASE 语法不同（MSSQL/Oracle/SQLite 等），
+      // 不能在这里拼 MySQL 反引号 SQL。
+      const result = await connectionService.dropDatabase(connection.id || '', database);
       
       if (result.ret === 0) {
         showToast(t('common.success'), t('explorer.databaseDeleted', { name: database }), 'success');
@@ -1043,79 +1051,33 @@ function handleRefreshDatabase() {
   }
 }
 
-async function handleCreateTable(tableData: { name: string; comment: string }) {
+async function handleTruncateTable() {
+  if (!selectedTable.value || !selectedConnection.value || !selectedDatabase.value) return;
+
+  const result = await modal.confirm(t('explorer.confirmTruncateTable', { name: selectedTable.value.name }));
+  if (!result) return;
   try {
     isGlobalLoading.value = true;
-    loadingMessage.value = t('explorer.creatingTable', { name: tableData.name });
-    
-    // TODO: 实现创建表的逻辑
-    console.log('创建表:', tableData);
-    
-    // 刷新数据库
-    await handleRefreshDatabase();
-    
-    showToast(t('common.success'), t('explorer.tableCreated', { name: tableData.name }), 'success');
-  } catch (error) {
-    console.error('创建表失败:', error);
-    
+    loadingMessage.value = t('explorer.truncatingTable', { name: selectedTable.value.name });
 
-    modal.error(error.msg || error.message || t('explorer.createTableFailed'), {
-      operation: 'CREATE_TABLE',
+    const response = await databaseService.truncateTable(
+      selectedConnection.value.id || '',
+      selectedDatabase.value,
+      selectedTable.value.name
+    );
+    if (response.ret !== 0) throw new Error(response.msg || t('explorer.truncateTableFailed'));
+
+    await refreshTableData();
+    showToast(t('common.success'), t('explorer.tableTruncated', { name: selectedTable.value.name }), 'success');
+  } catch (error: any) {
+    console.error('清空表失败:', error);
+    modal.error(error.msg || error.message || t('explorer.truncateTableFailed'), {
+      operation: 'TRUNCATE_TABLE',
       stack: error.stack
     });
   } finally {
     isGlobalLoading.value = false;
   }
-}
-
-function handleInsertData() {
-  // TODO: 实现插入数据的逻辑
-  showToast(t('common.tip'), t('explorer.insertDataInDev'), 'info');
-}
-
-function handleExportTable() {
-  // TODO: 实现导出表的逻辑
-  showToast(t('common.tip'), t('explorer.exportTableInDev'), 'info');
-}
-
-async function handleTruncateTable() {
-  if (!selectedTable.value || !selectedConnection.value || !selectedDatabase.value) return;
-  
-  const result = await modal.confirm(t('explorer.confirmTruncateTable', { name: selectedTable.value.name }));
-  if (result) {
-    try {
-      isGlobalLoading.value = true;
-      loadingMessage.value = t('explorer.truncatingTable', { name: selectedTable.value.name });
-      
-      // TODO: 实现清空表的逻辑
-      console.log('清空表:', selectedTable.value.name);
-      
-      // 刷新表数据
-      await refreshTableData();
-      
-      showToast(t('common.success'), t('explorer.tableTruncated', { name: selectedTable.value.name }), 'success');
-    } catch (error) {
-      console.error('清空表失败:', error);
-      
-
-      modal.error(error.msg || error.message || t('explorer.truncateTableFailed'), {
-        operation: 'TRUNCATE_TABLE',
-        stack: error.stack
-      });
-    } finally {
-      isGlobalLoading.value = false;
-    }
-  }
-}
-
-function handleEditRow(row: any) {
-  // TODO: 实现编辑行的逻辑
-  showToast(t('common.tip'), t('explorer.editRowInDev'), 'info');
-}
-
-function handleDeleteRow(row: any) {
-  // TODO: 实现删除行的逻辑
-  showToast(t('common.tip'), t('explorer.deleteRowInDev'), 'info');
 }
 
 async function handleExecuteSql(sql: string) {
@@ -1922,6 +1884,40 @@ function showToast(title: string, message: string, type: string = 'success') {
 .default-content h5 {
   color: var(--db-dark-color);
   margin-bottom: 0.5rem;
+}
+
+/* 批量导入 / 导出弹窗 */
+.imex-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1050;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.imex-dialog {
+  position: relative;
+  width: min(1100px, 94vw);
+  max-height: 90vh;
+  overflow: auto;
+  background: var(--db-bg-primary, #fff);
+  border-radius: 8px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+}
+
+.imex-close {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 1;
+  border: none;
+  background: transparent;
+  font-size: 22px;
+  line-height: 1;
+  color: var(--db-text-muted, #888);
+  cursor: pointer;
 }
 
 /* 响应式 */

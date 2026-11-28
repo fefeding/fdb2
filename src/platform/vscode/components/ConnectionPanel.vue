@@ -78,7 +78,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue';
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue';
+import { toast } from '@/utils/toast';
 import { getVSCodeBridge } from '../bridge';
 
 const vscode = getVSCodeBridge();
@@ -117,22 +118,26 @@ const form = reactive({
   remoteToken: ''
 });
 
+let disposeMessageListener: (() => void) | undefined;
+
 onMounted(() => {
   vscode.postMessage({ command: 'ready' });
-  vscode.onMessage((message: any) => {
+  disposeMessageListener = vscode.onMessage((message: any) => {
     if (message.command === 'editConnection') {
       enterEditMode(message.data);
     } else if (message.command === 'testResult') {
       if (message.data?.success) {
-        alert('连接测试成功');
+        toast.success('连接测试成功');
       } else {
-        alert('连接测试失败');
+        toast.error(message.data?.message || '连接测试失败');
       }
     } else if (message.command === 'error') {
-      alert('出错: ' + message.data);
+      toast.error('出错: ' + message.data);
     }
   });
 });
+
+onUnmounted(() => disposeMessageListener?.());
 
 function enterEditMode(connection: any) {
   editingConnection.value = connection;

@@ -328,10 +328,121 @@
 
 <script lang="ts" setup>
 import { ref, computed, onMounted } from 'vue';
+import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
+import { getVSCodeBridge, isVSCodeEnvironment } from '@/platform/vscode/bridge';
 import { copyToClipboard } from '../utils/helpers';
 
 const { t } = useI18n();
+const router = useRouter();
+
+const HISTORY_STORAGE_KEY = 'fdb2.queryHistory';
+const HISTORY_STATE_KEY = 'queryHistory';
+
+interface ResultPreview {
+  columns: string[];
+  data: any[];
+}
+
+interface QueryRecord {
+  id: string;
+  type: string;
+  sql: string;
+  timestamp: Date;
+  executionTime: number;
+  status: 'success' | 'failed';
+  connectionId: string;
+  connectionName: string;
+  database?: string;
+  isFavorite: boolean;
+  affectedRows: number;
+  returnedRows: number;
+  errorMessage?: string;
+  executionPlan?: string;
+  resultPreview?: ResultPreview;
+}
+
+/**
+ * 共享查询历史存储：桌面端写 localStorage，VSCode webview 写宿主 state。
+ * 同时兼容本组件记录与 VSCode QueryPanel 的 { id, time, connectionId, connectionName, sql }。
+ */
+function deriveQueryType(sql: string): string {
+  const match = sql.trim().match(/^[A-Za-z]+/);
+  return match ? match[0].toUpperCase() : 'SQL';
+}
+
+function toDate(value: any): Date {
+  if (value instanceof Date) return value;
+  if (typeof value === 'number') return new Date(value);
+  if (typeof value === 'string') {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) return parsed;
+  }
+  return new Date();
+}
+
+function normalizeQueryRecord(raw: any): QueryRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const sql = typeof raw.sql === 'string' ? raw.sql : '';
+  if (!sql.trim()) return null;
+
+  const preview = raw.resultPreview || raw.preview;
+  const columns = Array.isArray(preview?.columns) ? preview.columns.map(String) : [];
+  const data = Array.isArray(preview?.data) ? preview.data : [];
+
+  return {
+    id: String(raw.id ?? `${Date.now()}-${Math.random()}`),
+    type: deriveQueryType(sql),
+    sql,
+    timestamp: toDate(raw.timestamp ?? raw.time),
+    executionTime: Number(raw.executionTime ?? raw.durationMs ?? 0) || 0,
+    status: raw.status === 'failed' || raw.status === 'error' ? 'failed' : 'success',
+    connectionId: String(raw.connectionId ?? ''),
+    connectionName: String(raw.connectionName ?? raw.connection ?? ''),
+    database: raw.database ? String(raw.database) : undefined,
+    isFavorite: Boolean(raw.isFavorite ?? raw.favorite ?? false),
+    affectedRows: Number(raw.affectedRows ?? 0) || 0,
+    returnedRows: Number(raw.returnedRows ?? 0) || 0,
+    errorMessage: raw.errorMessage ? String(raw.errorMessage) : undefined,
+    executionPlan: raw.executionPlan ? String(raw.executionPlan) : undefined,
+    resultPreview: columns.length > 0 ? { columns, data } : undefined
+  };
+}
+
+function readHistoryStore(): QueryRecord[] {
+  let rawRecords: any[] = [];
+  if (isVSCodeEnvironment()) {
+    const state = getVSCodeBridge().getState() || {};
+    rawRecords = Array.isArray(state[HISTORY_STATE_KEY]) ? state[HISTORY_STATE_KEY] : [];
+  } else if (typeof localStorage !== 'undefined') {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(HISTORY_STORAGE_KEY) || '[]');
+      rawRecords = Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      console.warn('读取查询历史失败:', e);
+    }
+  }
+  return rawRecords.map(normalizeQueryRecord).filter((item): item is QueryRecord => item !== null);
+}
+
+function persistHistoryStore(records: QueryRecord[]) {
+  const plain = records.map((record) => ({
+    ...record,
+    timestamp: record.timestamp.toISOString()
+  }));
+  if (isVSCodeEnvironment()) {
+    const bridge = getVSCodeBridge();
+    bridge.setState({ ...(bridge.getState() || {}), [HISTORY_STATE_KEY]: plain });
+    return;
+  }
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(plain));
+    } catch (e) {
+      console.warn('保存查询历史失败:', e);
+    }
+  }
+}
 
 // 响应式数据
 const searchQuery = ref('');
@@ -343,75 +454,8 @@ const currentPage = ref(1);
 const pageSize = ref(20);
 const showClearConfirm = ref(false);
 
-// 模拟查询历史数据
-const queryHistory = ref([
-  {
-    id: '1',
-    type: 'SELECT',
-    sql: 'SELECT * FROM users WHERE status = "active" AND created_at > "2024-01-01"',
-    timestamp: new Date(Date.now() - 5 * 60000),
-    executionTime: 245,
-    status: 'success',
-    connectionName: 'MySQL主库',
-    isFavorite: true,
-    affectedRows: 0,
-    returnedRows: 125,
-    resultPreview: {
-      columns: ['id', 'name', 'email', 'status'],
-      data: [
-        { id: 1, name: '张三', email: 'zhangsan@example.com', status: 'active' },
-        { id: 2, name: '李四', email: 'lisi@example.com', status: 'active' }
-      ]
-    }
-  },
-  {
-    id: '2',
-    type: 'UPDATE',
-    sql: 'UPDATE products SET price = price * 1.1 WHERE category_id = 5',
-    timestamp: new Date(Date.now() - 15 * 60000),
-    executionTime: 3200,
-    status: 'success',
-    connectionName: 'MySQL主库',
-    isFavorite: false,
-    affectedRows: 48,
-    returnedRows: 0
-  },
-  {
-    id: '3',
-    type: 'INSERT',
-    sql: 'INSERT INTO orders (user_id, product_id, quantity, total_amount) VALUES (1, 10, 2, 299.99)',
-    timestamp: new Date(Date.now() - 30 * 60000),
-    executionTime: 120,
-    status: 'success',
-    connectionName: 'MySQL主库',
-    isFavorite: false,
-    affectedRows: 1,
-    returnedRows: 0
-  },
-  {
-    id: '4',
-    type: 'SELECT',
-    sql: 'SELECT u.name, COUNT(o.id) as order_count FROM users u LEFT JOIN orders o ON u.id = o.user_id WHERE u.created_at > "2024-01-01" GROUP BY u.id, u.name HAVING COUNT(o.id) > 5',
-    timestamp: new Date(Date.now() - 60 * 60000),
-    executionTime: 5600,
-    status: 'success',
-    connectionName: 'MySQL主库',
-    isFavorite: true,
-    affectedRows: 0,
-    returnedRows: 23
-  },
-  {
-    id: '5',
-    type: 'DELETE',
-    sql: 'DELETE FROM user_sessions WHERE last_activity < DATE_SUB(NOW(), INTERVAL 30 DAY)',
-    timestamp: new Date(Date.now() - 120 * 60000),
-    executionTime: 1850,
-    status: 'failed',
-    connectionName: 'MySQL主库',
-    isFavorite: false,
-    errorMessage: 'Error 1451: Cannot delete or update a parent row: a foreign key constraint fails'
-  }
-]);
+// 查询历史：来自共享存储（桌面 localStorage / VSCode webview state）
+const queryHistory = ref<QueryRecord[]>([]);
 
 // 计算属性
 const totalQueries = computed(() => queryHistory.value.length);
@@ -469,7 +513,7 @@ const filteredQueries = computed(() => {
   }
   
   // 按时间倒序
-  return filtered.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
+  return [...filtered].sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
 });
 
 const totalPages = computed(() => 
@@ -501,14 +545,23 @@ function toggleExpand(queryId: string) {
   activeDetailTab.value = 'sql';
 }
 
-function toggleFavorite(query: any) {
+function toggleFavorite(query: QueryRecord) {
   query.isFavorite = !query.isFavorite;
-  // 这里可以调用API更新收藏状态
+  persistHistoryStore(queryHistory.value);
 }
 
-function executeQuery(query: any) {
-  console.log('执行查询:', query);
-  // 这里应该跳转到SQL编辑器并加载查询
+function executeQuery(query: QueryRecord) {
+  // 跳转到 SQL 编辑器并带上 SQL/连接信息
+  router.push({
+    path: '/database/sql-query',
+    query: {
+      sql: query.sql,
+      connectionId: query.connectionId,
+      database: query.database || ''
+    }
+  }).catch((error) => {
+    console.warn('跳转 SQL 编辑器失败:', error);
+  });
 }
 
 function copyQuery(query: any) {
@@ -522,11 +575,11 @@ function copySql(sql: string) {
   });
 }
 
-function deleteQuery(query: any) {
-  const index = queryHistory.value.findIndex(q => q.id === query.id);
-  if (index > -1) {
-    queryHistory.value.splice(index, 1);
-    // 这里可以调用API删除记录
+function deleteQuery(query: QueryRecord) {
+  const next = queryHistory.value.filter(q => q.id !== query.id);
+  if (next.length !== queryHistory.value.length) {
+    queryHistory.value = next;
+    persistHistoryStore(next);
   }
 }
 
@@ -563,6 +616,7 @@ function confirmClearHistory() {
 
 function clearHistory() {
   queryHistory.value = [];
+  persistHistoryStore([]);
   showClearConfirm.value = false;
   currentPage.value = 1;
 }
@@ -576,9 +630,10 @@ function exportHistory() {
     [t('queryHistory.exportStatus')]: q.status,
     SQL: q.sql
   }));
-  
+  if (data.length === 0) return;
+
   const csv = [
-    Object.keys(data[0]).join(','),
+    Object.keys(data[0] || {}).join(','),
     ...data.map(row => Object.values(row).map(v => `"${v}"`).join(','))
   ].join('\n');
   
@@ -603,7 +658,7 @@ function prevPage() {
 
 // 生命周期
 onMounted(() => {
-  // 加载查询历史数据
+  queryHistory.value = readHistoryStore();
 });
 </script>
 

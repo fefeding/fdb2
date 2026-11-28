@@ -58,6 +58,7 @@
   "main": "./dist/extension.js",
   "activationEvents": [
     "onView:databaseExplorer",
+    "onCommand:dbtool.openExplorer",
     "onCommand:dbtool.addConnection",
     "onCommand:dbtool.editConnection",
     "onCommand:dbtool.refreshConnections",
@@ -90,6 +91,12 @@
       ]
     },
     "commands": [
+      {
+        "command": "dbtool.openExplorer",
+        "title": "%command.openExplorer.title%",
+        "icon": "$(database)",
+        "category": "%dbtool.category%"
+      },
       {
         "command": "dbtool.addConnection",
         "title": "%command.addConnection.title%",

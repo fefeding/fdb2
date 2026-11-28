@@ -121,7 +121,7 @@ Once set, the remote server rejects every HTTP request that does not carry the m
 
 ### Notes & limits
 - The remote service must be reachable from your client (LAN IP, VPN, SSH tunnel, …).
-- Proxying is **one level deep** — a chain `A → B → C` is not supported.
+- Multi-hop chains (`A → B → C`) are supported; each hop uses that proxy's own token. Loops and chains over 5 hops are rejected automatically.
 - If the remote service is unreachable, the proxy entry exposes no connections and the connection detail panel shows the error.
 - The remote server keeps its own database credentials; the local client only stores the proxy URL and token.
 

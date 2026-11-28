@@ -7,7 +7,10 @@ export enum DatabaseType {
   POSTGRESQL = 'postgres',
   SQLITE = 'sqlite',
   ORACLE = 'oracle',
-  SQLSERVER = 'mssql'
+  SQLSERVER = 'mssql',
+  CLICKHOUSE = 'clickhouse',
+  COCKROACHDB = 'cockroachdb',
+  SAP = 'sap'
 }
 
 /**
@@ -128,7 +131,7 @@ export const MYSQL_COLUMN_TYPES: ColumnType[] = [
  */
 export const POSTGRESQL_COLUMN_TYPES: ColumnType[] = [
   // 数值类型
-  { name: 'SMALLINT', label: 'SMALLINT', category: ColumnCategory.NUMERIC, description: '小整数，2字节' },
+  { name: 'SMALLINT', label: 'SMALLINT', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '小整数，2字节' },
   { name: 'INTEGER', label: 'INTEGER', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '整数，4字节' },
   { name: 'BIGINT', label: 'BIGINT', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '大整数，8字节' },
   { name: 'DECIMAL', label: 'DECIMAL', category: ColumnCategory.NUMERIC, requiresPrecision: true, requiresScale: true, defaultPrecision: 10, defaultScale: 2, description: '定点小数' },
@@ -190,7 +193,7 @@ export const POSTGRESQL_COLUMN_TYPES: ColumnType[] = [
 export const SQLITE_COLUMN_TYPES: ColumnType[] = [
   // 数值类型
   { name: 'INTEGER', label: 'INTEGER', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '整数，支持自增' },
-  { name: 'INT', label: 'INT', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '整数（INTEGER别名）' },
+  { name: 'INT', label: 'INT', category: ColumnCategory.NUMERIC, description: '整数（INTEGER别名，不支持 AUTOINCREMENT）' },
   { name: 'BIGINT', label: 'BIGINT', category: ColumnCategory.NUMERIC, description: '大整数' },
   { name: 'SMALLINT', label: 'SMALLINT', category: ColumnCategory.NUMERIC, description: '小整数' },
   { name: 'TINYINT', label: 'TINYINT', category: ColumnCategory.NUMERIC, description: '微整数' },
@@ -231,15 +234,15 @@ export const SQLITE_COLUMN_TYPES: ColumnType[] = [
  */
 export const ORACLE_COLUMN_TYPES: ColumnType[] = [
   // 数值类型
-  { name: 'NUMBER', label: 'NUMBER', category: ColumnCategory.NUMERIC, requiresPrecision: true, requiresScale: true, defaultPrecision: 10, defaultScale: 2, description: '数值类型' },
-  { name: 'INTEGER', label: 'INTEGER', category: ColumnCategory.NUMERIC, description: '整数类型' },
-  { name: 'INT', label: 'INT', category: ColumnCategory.NUMERIC, description: '整数类型' },
-  { name: 'SMALLINT', label: 'SMALLINT', category: ColumnCategory.NUMERIC, description: '小整数类型' },
-  { name: 'REAL', label: 'REAL', category: ColumnCategory.NUMERIC, description: '浮点数类型' },
-  { name: 'DOUBLE PRECISION', label: 'DOUBLE PRECISION', category: ColumnCategory.NUMERIC, description: '双精度浮点数' },
-  { name: 'FLOAT', label: 'FLOAT', category: ColumnCategory.NUMERIC, requiresPrecision: true, defaultPrecision: 126, description: '浮点数' },
-  { name: 'BINARY_FLOAT', label: 'BINARY_FLOAT', category: ColumnCategory.NUMERIC, description: '二进制浮点数' },
-  { name: 'BINARY_DOUBLE', label: 'BINARY_DOUBLE', category: ColumnCategory.NUMERIC, description: '双精度二进制浮点数' },
+  { name: 'NUMBER', label: 'NUMBER', category: ColumnCategory.NUMERIC, requiresPrecision: true, requiresScale: true, defaultPrecision: 10, defaultScale: 2, supportsAutoIncrement: true, description: '数值类型' },
+  { name: 'INTEGER', label: 'INTEGER', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '整数类型' },
+  { name: 'INT', label: 'INT', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '整数类型' },
+  { name: 'SMALLINT', label: 'SMALLINT', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '小整数类型' },
+  { name: 'REAL', label: 'REAL', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '浮点数类型' },
+  { name: 'DOUBLE PRECISION', label: 'DOUBLE PRECISION', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '双精度浮点数' },
+  { name: 'FLOAT', label: 'FLOAT', category: ColumnCategory.NUMERIC, requiresPrecision: true, defaultPrecision: 126, supportsAutoIncrement: true, description: '浮点数' },
+  { name: 'BINARY_FLOAT', label: 'BINARY_FLOAT', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '二进制浮点数' },
+  { name: 'BINARY_DOUBLE', label: 'BINARY_DOUBLE', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '双精度二进制浮点数' },
 
   // 字符串类型
   { name: 'CHAR', label: 'CHAR', category: ColumnCategory.STRING, requiresLength: true, defaultLength: 1, description: '固定长度字符串' },
@@ -282,8 +285,8 @@ export const SQLSERVER_COLUMN_TYPES: ColumnType[] = [
   // 精确数值类型
   { name: 'BIGINT', label: 'BIGINT', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '大整数，8字节' },
   { name: 'INT', label: 'INT', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '整数，4字节' },
-  { name: 'SMALLINT', label: 'SMALLINT', category: ColumnCategory.NUMERIC, description: '小整数，2字节' },
-  { name: 'TINYINT', label: 'TINYINT', category: ColumnCategory.NUMERIC, description: '微整数，1字节' },
+  { name: 'SMALLINT', label: 'SMALLINT', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '小整数，2字节' },
+  { name: 'TINYINT', label: 'TINYINT', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '微整数，1字节' },
   { name: 'BIT', label: 'BIT', category: ColumnCategory.BOOLEAN, description: '位类型，布尔值' },
   { name: 'DECIMAL', label: 'DECIMAL', category: ColumnCategory.NUMERIC, requiresPrecision: true, requiresScale: true, defaultPrecision: 18, defaultScale: 0, description: '定点小数' },
   { name: 'NUMERIC', label: 'NUMERIC', category: ColumnCategory.NUMERIC, requiresPrecision: true, requiresScale: true, defaultPrecision: 18, defaultScale: 0, description: '定点小数' },
@@ -329,6 +332,89 @@ export const SQLSERVER_COLUMN_TYPES: ColumnType[] = [
 ];
 
 /**
+ * ClickHouse 列类型定义
+ *
+ * 名称使用 ClickHouse 官方大小写（ClickHouse 类型名区分大小写，INT32 会报 UNKNOWN_TYPE）。
+ * 后端 canonicalizeType 会统一转大写用于比较，渲染 SQL 时会按方言恢复这里的规范大小写。
+ * 带参数且参数非纯数字的复合类型（如 Array(String)）由后端按自定义全串原样输出。
+ */
+export const CLICKHOUSE_COLUMN_TYPES: ColumnType[] = [
+  // 整数
+  { name: 'Int8', label: 'Int8', category: ColumnCategory.NUMERIC, description: '有符号 8 位整数' },
+  { name: 'UInt8', label: 'UInt8', category: ColumnCategory.NUMERIC, description: '无符号 8 位整数' },
+  { name: 'Int16', label: 'Int16', category: ColumnCategory.NUMERIC, description: '有符号 16 位整数' },
+  { name: 'UInt16', label: 'UInt16', category: ColumnCategory.NUMERIC, description: '无符号 16 位整数' },
+  { name: 'Int32', label: 'Int32', category: ColumnCategory.NUMERIC, description: '有符号 32 位整数' },
+  { name: 'UInt32', label: 'UInt32', category: ColumnCategory.NUMERIC, description: '无符号 32 位整数' },
+  { name: 'Int64', label: 'Int64', category: ColumnCategory.NUMERIC, description: '有符号 64 位整数' },
+  { name: 'UInt64', label: 'UInt64', category: ColumnCategory.NUMERIC, description: '无符号 64 位整数' },
+
+  // 浮点与定点数
+  { name: 'Float32', label: 'Float32', category: ColumnCategory.NUMERIC, description: '单精度浮点数' },
+  { name: 'Float64', label: 'Float64', category: ColumnCategory.NUMERIC, description: '双精度浮点数' },
+  { name: 'Decimal', label: 'Decimal', category: ColumnCategory.NUMERIC, requiresPrecision: true, requiresScale: true, defaultPrecision: 18, defaultScale: 4, description: '定点小数' },
+
+  // 字符串
+  { name: 'String', label: 'String', category: ColumnCategory.STRING, description: '可变长度字符串' },
+  { name: 'FixedString', label: 'FixedString', category: ColumnCategory.STRING, requiresLength: true, defaultLength: 16, description: '固定长度字符串' },
+
+  // 日期时间
+  { name: 'Date', label: 'Date', category: ColumnCategory.DATE_TIME, description: '日期' },
+  { name: 'DateTime', label: 'DateTime', category: ColumnCategory.DATE_TIME, description: '日期时间' },
+  { name: 'DateTime64', label: 'DateTime64', category: ColumnCategory.DATE_TIME, requiresPrecision: true, defaultPrecision: 3, description: '带亚秒精度的日期时间' },
+
+  // 布尔与其他
+  { name: 'Bool', label: 'Bool', category: ColumnCategory.BOOLEAN, description: '布尔值（UInt8 别名）' },
+  { name: 'UUID', label: 'UUID', category: ColumnCategory.OTHER, description: 'UUID 类型' },
+
+  // 复合类型（参数非纯数字，后端按自定义类型原样输出）
+  { name: 'Array(String)', label: 'Array(String)', category: ColumnCategory.ARRAY, description: '字符串数组' },
+  { name: 'Array(UInt64)', label: 'Array(UInt64)', category: ColumnCategory.ARRAY, description: '无符号整数数组' },
+  { name: 'Map(String, UInt64)', label: 'Map(String, UInt64)', category: ColumnCategory.OTHER, description: '字符串到整数的映射' },
+  { name: 'LowCardinality(String)', label: 'LowCardinality(String)', category: ColumnCategory.STRING, description: '低基数字典编码字符串' }
+];
+
+/**
+ * CockroachDB 与 PostgreSQL 类型体系高度兼容；剔除 CockroachDB 不支持的网络/几何/货币类型。
+ */
+const COCKROACH_UNSUPPORTED_TYPES = new Set(['MONEY', 'INET', 'CIDR', 'POINT', 'LINE', 'LSEG', 'BOX', 'PATH', 'POLYGON', 'CIRCLE']);
+export const COCKROACHDB_COLUMN_TYPES: ColumnType[] = POSTGRESQL_COLUMN_TYPES.filter(
+  type => !COCKROACH_UNSUPPORTED_TYPES.has(type.name)
+);
+
+/**
+ * SAP HANA 列类型定义
+ */
+export const SAP_COLUMN_TYPES: ColumnType[] = [
+  // 数值
+  { name: 'TINYINT', label: 'TINYINT', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '微整数' },
+  { name: 'SMALLINT', label: 'SMALLINT', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '小整数' },
+  { name: 'INTEGER', label: 'INTEGER', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '整数' },
+  { name: 'BIGINT', label: 'BIGINT', category: ColumnCategory.NUMERIC, supportsAutoIncrement: true, description: '大整数' },
+  { name: 'DECIMAL', label: 'DECIMAL', category: ColumnCategory.NUMERIC, requiresPrecision: true, requiresScale: true, defaultPrecision: 18, defaultScale: 2, description: '定点小数' },
+  { name: 'REAL', label: 'REAL', category: ColumnCategory.NUMERIC, description: '单精度浮点数' },
+  { name: 'DOUBLE', label: 'DOUBLE', category: ColumnCategory.NUMERIC, description: '双精度浮点数' },
+
+  // 字符
+  { name: 'NVARCHAR', label: 'NVARCHAR', category: ColumnCategory.STRING, requiresLength: true, defaultLength: 255, description: 'Unicode 可变长字符串' },
+  { name: 'VARCHAR', label: 'VARCHAR', category: ColumnCategory.STRING, requiresLength: true, defaultLength: 255, description: '可变长字符串' },
+  { name: 'CHAR', label: 'CHAR', category: ColumnCategory.STRING, requiresLength: true, defaultLength: 1, description: '固定长度字符串' },
+  { name: 'NCLOB', label: 'NCLOB', category: ColumnCategory.TEXT, description: 'Unicode 大文本' },
+  { name: 'CLOB', label: 'CLOB', category: ColumnCategory.TEXT, description: '大文本' },
+
+  // 日期时间
+  { name: 'DATE', label: 'DATE', category: ColumnCategory.DATE_TIME, description: '日期' },
+  { name: 'TIME', label: 'TIME', category: ColumnCategory.DATE_TIME, description: '时间' },
+  { name: 'TIMESTAMP', label: 'TIMESTAMP', category: ColumnCategory.DATE_TIME, description: '时间戳' },
+  { name: 'SECONDDATE', label: 'SECONDDATE', category: ColumnCategory.DATE_TIME, description: '秒级时间戳' },
+
+  // 其他
+  { name: 'BOOLEAN', label: 'BOOLEAN', category: ColumnCategory.BOOLEAN, description: '布尔值' },
+  { name: 'VARBINARY', label: 'VARBINARY', category: ColumnCategory.BINARY, requiresLength: true, defaultLength: 255, description: '可变长二进制' },
+  { name: 'BLOB', label: 'BLOB', category: ColumnCategory.BINARY, description: '二进制大对象' }
+];
+
+/**
  * 数据库类型配置映射
  */
 export const DATABASE_TYPE_CONFIGS: Record<DatabaseType, DatabaseTypeConfig> = {
@@ -371,6 +457,30 @@ export const DATABASE_TYPE_CONFIGS: Record<DatabaseType, DatabaseTypeConfig> = {
     defaultPort: 1433,
     description: 'Microsoft SQL Server',
     supportedColumnTypes: SQLSERVER_COLUMN_TYPES
+  },
+  [DatabaseType.CLICKHOUSE]: {
+    value: DatabaseType.CLICKHOUSE,
+    label: 'ClickHouse',
+    icon: 'bi-database',
+    defaultPort: 8123,
+    description: 'ClickHouse 数据库',
+    supportedColumnTypes: CLICKHOUSE_COLUMN_TYPES
+  },
+  [DatabaseType.COCKROACHDB]: {
+    value: DatabaseType.COCKROACHDB,
+    label: 'CockroachDB',
+    icon: 'bi-database',
+    defaultPort: 26257,
+    description: 'CockroachDB 数据库',
+    supportedColumnTypes: COCKROACHDB_COLUMN_TYPES
+  },
+  [DatabaseType.SAP]: {
+    value: DatabaseType.SAP,
+    label: 'SAP HANA',
+    icon: 'bi-database',
+    defaultPort: 30015,
+    description: 'SAP HANA 数据库',
+    supportedColumnTypes: SAP_COLUMN_TYPES
   }
 };
 

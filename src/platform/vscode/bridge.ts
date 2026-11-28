@@ -53,10 +53,12 @@ export class VSCodeBridge {
      * rpc.ts 与 entry/explorer.ts 的监听同样不过滤，这里与之保持一致。
      * webview 内 CSP 已限定脚本来源、宿主是唯一消息来源，该过滤没有实际收益。
      */
-    onMessage(callback: (message: any) => void): void {
-        window.addEventListener('message', (event) => {
-            callback(event.data);
-        });
+    onMessage(callback: (message: any) => void): () => void {
+        const handler = (event: MessageEvent) => callback(event.data);
+        window.addEventListener('message', handler);
+        // 返回注销函数：面板卸载时必须调用，否则重复挂载会累积回调，
+        // 表现为一次宿主消息被多个监听器重复消费（toast 弹两次、状态被覆盖）。
+        return () => window.removeEventListener('message', handler);
     }
 
     /**
@@ -82,20 +84,11 @@ export class VSCodeBridge {
     /**
      * 初始化桥接
      */
-    init(messageHandler?: (message: any) => void): void {
-        if (this.isVSCodeEnvironment()) {
-            if (messageHandler) {
-                this.onMessage(messageHandler);
-            }
-            // 恢复之前保存的状态
-            const savedState = this.getState();
-            if (savedState) {
-                this.postMessage({
-                    command: 'restoreState',
-                    data: savedState
-                });
-            }
-        }
+    init(messageHandler?: (message: any) => void): () => void {
+        if (!this.isVSCodeEnvironment()) return () => undefined;
+        // 注意：宿主并未实现 restoreState 命令，旧实现会在 init() 时收到
+        // 「未知命令: restoreState」错误；状态恢复由各面板自行读取 getState() 完成。
+        return messageHandler ? this.onMessage(messageHandler) : () => undefined;
     }
 }
 

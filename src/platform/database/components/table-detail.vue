@@ -33,7 +33,7 @@
           </div>
           <div class="stat-item">
             <div class="stat-value">{{ tableStructure?.indexes?.length || 0 }}</div>
-            <div class="stat-label">{{ $t('database.indexes') }}</div>
+            <div class="stat-label">{{ $t('tableDetail.indexes') }}</div>
           </div>
           <div class="stat-item" v-if="table?.dataSize !== undefined">
             <div class="stat-value">{{ formatSize(table?.dataSize) }}</div>

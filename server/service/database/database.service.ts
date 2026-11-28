@@ -5,7 +5,7 @@ import {
   DatabaseEntity,
   TableEntity
 } from '../../model/database.entity';
-import { getDialectInfo } from '../../core/dialect';
+import { getDialectInfo, quoteIdentifier } from '../../core/dialect';
 import { canonicalizeTableEntity, canonicalizeTableSpec } from '../../core/schema/canonical';
 import { diffTable } from '../../core/schema/diff';
 import { ddlCapabilities, emitAlterDdl, emitCreateDdl, tableNameEquals } from '../../core/schema/ddl-emitter';
@@ -19,6 +19,129 @@ import { CockroachDBService } from './cockroachdb.service';
 import { MongoDBService } from './mongodb.service';
 import { SAPHANADatabaseService } from './sap.service';
 import { ClickHouseService } from './clickhouse.service';
+
+const IMPORT_TEXT_TYPE_RE = /\b(?:character|varchar|nvarchar|char|nchar|text|ntext|clob|longtext|mediumtext|tinytext)\b/i;
+const IMPORT_NUMERIC_TYPE_RE = /\b(?:integer|int|bigint|smallint|tinyint|mediumint|decimal|numeric|dec|fixed|float|double|real|money|number)\b/i;
+const IMPORT_BOOL_TYPE_RE = /\b(?:bool|boolean)\b/i;
+const IMPORT_NUMERIC_STRING_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function importSignificantDigits(raw: string): number {
+  return raw.replace(/^[+-]/, '').replace('.', '').replace(/^0+/, '').replace(/0+$/, '').length;
+}
+
+function coerceImportValue(value: any, columnType: string): any {
+  if (value === null || value === undefined) return null;
+  const type = String(columnType || '').toLowerCase();
+  const isText = IMPORT_TEXT_TYPE_RE.test(type);
+
+  // 空串只对非文本列表示缺失；文本列必须保留用户显式输入的 ''。
+  if (value === '') return isText ? '' : null;
+  if (isText) return value;
+
+  if (IMPORT_BOOL_TYPE_RE.test(type)) {
+    if (value === true || value === 1) return true;
+    if (value === false || value === 0) return false;
+    if (typeof value === 'string') {
+      const normalized = value.trim().toLowerCase();
+      if (normalized === 'true' || normalized === '1') return true;
+      if (normalized === 'false' || normalized === '0') return false;
+    }
+    return value;
+  }
+
+  if (IMPORT_NUMERIC_TYPE_RE.test(type) && typeof value === 'string') {
+    const raw = value.trim();
+    if (!IMPORT_NUMERIC_STRING_RE.test(raw)) return value;
+    const number = Number(raw);
+    if (Number.isNaN(number)) return value;
+    // 大整数超出安全范围、高精度小数有效位超过 15 位时保留原字符串，避免 Number() 静默丢精度。
+    if (Number.isInteger(number) ? !Number.isSafeInteger(number) : importSignificantDigits(raw) > 15) {
+      return value;
+    }
+    return number;
+  }
+
+  if (typeof value === 'string') {
+    if (value === 'true') return true;
+    if (value === 'false') return false;
+  }
+  return value;
+}
+
+/** 纯函数：把导入行按 getColumns 的列全集归一化，供测试与 importData 共用。 */
+export function normalizeImportRows(rows: any[], columns: any[]): any[] {
+  if (!Array.isArray(rows)) return [];
+  const definitions = (Array.isArray(columns) ? columns : [])
+    .map((column: any) => ({
+      name: String(column?.name ?? '').trim(),
+      type: String(column?.type ?? ''),
+      isAutoIncrement: !!column?.isAutoIncrement
+    }))
+    // 自增/identity 列不能显式写值，否则 PG/CRDB/MSSQL/Oracle 会直接拒绝整批导入。
+    .filter((column) => column.name && !column.isAutoIncrement);
+  const names = definitions.map((column) => column.name);
+  const types = new Map(definitions.map((column) => [column.name, column.type]));
+
+  const normalized: any[] = [];
+  for (const row of rows) {
+    const out: Record<string, any> = {};
+    for (const name of names) out[name] = null;
+    if (!row || typeof row !== 'object') {
+      normalized.push(out);
+      continue;
+    }
+
+    for (const key of Object.keys(row)) {
+      const name = key.trim();
+      if (!types.has(name)) continue;
+      out[name] = coerceImportValue((row as any)[key], types.get(name) || '');
+    }
+    normalized.push(out);
+  }
+  return normalized;
+}
+
+/** 同步到关系库时，把文档库里的 BSON/嵌套值转成驱动可绑定的标量。 */
+export function normalizeSyncRowForRelational(row: any): Record<string, any> {
+  const out: Record<string, any> = {};
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return out;
+  for (const [key, value] of Object.entries(row)) {
+    if (value === null || value === undefined) {
+      out[key] = null;
+    } else if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+      out[key] = value;
+    } else if (Buffer.isBuffer(value) || value instanceof Date) {
+      out[key] = value;
+    } else if (typeof (value as any).toHexString === 'function' || (value as any)._bsontype === 'ObjectId') {
+      out[key] = String(value);
+    } else if (typeof value === 'object') {
+      out[key] = JSON.stringify(value);
+    } else {
+      out[key] = String(value);
+    }
+  }
+  return out;
+}
+
+/** 同一批次按字段并集补齐，避免 bulkInsert 只取首行字段导致后续文档字段丢失。 */
+export function normalizeSyncRowsForRelational(rows: any[]): Record<string, any>[] {
+  const normalized = (Array.isArray(rows) ? rows : []).map(normalizeSyncRowForRelational);
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  for (const row of normalized) {
+    for (const key of Object.keys(row)) {
+      if (!seen.has(key)) {
+        seen.add(key);
+        keys.push(key);
+      }
+    }
+  }
+  return normalized.map((row) => {
+    const out: Record<string, any> = {};
+    for (const key of keys) out[key] = Object.prototype.hasOwnProperty.call(row, key) ? row[key] : null;
+    return out;
+  });
+}
 
 /**
  * 数据库服务管理类
@@ -374,22 +497,30 @@ export class DatabaseService {
       error = `该数据库类型（${kind}）不支持修改主键`;
     }
 
-    // SQL Server：删除现有主键必须知道真实的约束名（PK__<table>__<hash>），回查系统表获取。
+    // SQL Server / SAP HANA：删除现有主键必须知道真实的约束名，回查系统表获取。
     // 仅在「已有主键需要 DROP」时才必需；纯新增主键的约束名由我们自己指定。
+    const needsPkDrop = !!changeSet.primaryKey && changeSet.primaryKey.from.length > 0;
     let mssqlPkConstraintName: string | undefined;
-    if (!error && kind === 'mssql' && changeSet.primaryKey && changeSet.primaryKey.from.length > 0) {
+    let sapPkConstraintName: string | undefined;
+    if (!error && needsPkDrop && (kind === 'mssql' || kind === 'sap')) {
       const svc = dbService as any;
       if (typeof svc.getPrimaryKeyConstraintName === 'function') {
-        mssqlPkConstraintName = (await svc.getPrimaryKeyConstraintName(dataSource, databaseName, tableName)) || undefined;
+        const constraintName = (await svc.getPrimaryKeyConstraintName(dataSource, databaseName, tableName)) || undefined;
+        if (kind === 'mssql') mssqlPkConstraintName = constraintName;
+        else sapPkConstraintName = constraintName;
       }
-      if (!mssqlPkConstraintName) {
+      if (kind === 'mssql' ? !mssqlPkConstraintName : !sapPkConstraintName) {
         error = '无法定位该表的主键约束名，无法修改主键';
       }
     }
 
-    const statements = error
-      ? []
-      : emitAlterDdl(kind, original, desired, mssqlPkConstraintName ? { mssqlPkConstraintName } : undefined);
+    const alterDdlOptions = mssqlPkConstraintName || sapPkConstraintName
+      ? {
+          ...(mssqlPkConstraintName ? { mssqlPkConstraintName } : {}),
+          ...(sapPkConstraintName ? { sapPkConstraintName } : {})
+        }
+      : undefined;
+    const statements = error ? [] : emitAlterDdl(kind, original, desired, alterDdlOptions);
     return {
       dataSource,
       kind,
@@ -547,31 +678,40 @@ export class DatabaseService {
           
           // 获取源表数据（分批获取，避免内存问题）
           const batchSize = 1000;
-          let offset = 0;
+          let page = 1;
           let totalRows = 0;
 
           while (true) {
-            const sourceData = await sourceService.query(sourceDataSource, {
-              sql: `SELECT * FROM ${sourceService.quoteIdentifier(sourceTableName)} LIMIT ? OFFSET ?`,
-              params: [batchSize, offset]
-            });
+            // 统一走 getTableData 而不是自己拼 LIMIT/OFFSET：
+            // 各方言分页语法不同（MSSQL/Oracle 用 OFFSET/FETCH，MongoDB 根本没有 SQL），
+            // 这里复用各服务已实现的分页读取，避免同步功能只对 MySQL/SQLite 可用。
+            const sourceData = (await sourceService.getTableData(
+              sourceDataSource,
+              source.database,
+              sourceTableName,
+              page,
+              batchSize
+            )).data;
 
             if (sourceData.length === 0) {
               break;
             }
 
-            // 插入数据到目标表
+            // 插入数据到目标表；文档库的 ObjectId/嵌套对象不能直接绑定给关系库驱动。
+            const rowsForTarget = targetService.getDatabaseType() === 'mongodb'
+              ? sourceData
+              : normalizeSyncRowsForRelational(sourceData);
             if (options.bulkInsert) {
-              await targetService.bulkInsert(targetDataSource, targetDatabaseName, target.tableName, sourceData, options.overrideExisting);
+              await targetService.bulkInsert(targetDataSource, targetDatabaseName, target.tableName, rowsForTarget, options.overrideExisting);
             } else {
-              for (const row of sourceData) {
+              for (const row of rowsForTarget) {
                 await targetService.insertData(targetDataSource, targetDatabaseName, target.tableName, row, options.overrideExisting);
               }
             }
 
             totalRows += sourceData.length;
             tableSyncResult.messages.push(`已同步 ${totalRows} 行数据`);
-            offset += batchSize;
+            page += 1;
           }
 
           tableSyncResult.dataSynced = true;
@@ -880,7 +1020,10 @@ export class DatabaseService {
   async backupDatabase(connectionId: string, databaseName: string, options?: any): Promise<string> {
     const dataSource = await this.connectionService.getActiveConnection(connectionId, databaseName);
     const databaseService = this.getDatabaseService(dataSource.options.type as string);
-    return databaseService.backupDatabase(dataSource, databaseName, options);
+    const result = await databaseService.backupDatabase(dataSource, databaseName, options);
+    const scheduleId = options?.scheduleId;
+    // 让定时任务的 scheduleId 在返回提示中可见，便于定位是哪条计划产生的备份。
+    return scheduleId ? `${result}[schedule:${scheduleId}]` : result;
   }
 
   /**
@@ -915,69 +1058,127 @@ export class DatabaseService {
   }
 
   /**
-   * 优化数据库
+   * 维护操作（OPTIMIZE / ANALYZE / REPAIR）的方言适配。
+   *
+   * 原先三个方法对所有连接都拼 MySQL 语法，PostgreSQL/SQLite/MongoDB 等
+   * 必然报错；CLI 侧早已明确拒绝非 MySQL。这里按方言给出等价语句或清晰
+   * 的「不支持」结果，而不是让驱动抛原始 SQL 错误。
    */
+  private async runMaintenance(
+    connectionId: string,
+    databaseName: string,
+    action: 'optimize' | 'analyze' | 'repair'
+  ): Promise<any> {
+    const dataSource = await this.connectionService.getActiveConnection(connectionId, databaseName);
+    const type = String(dataSource.options.type || '');
+    const info = getDialectInfo(type);
+    const databaseService = this.getDatabaseService(type);
+    const tables = await databaseService.getTables(dataSource, databaseName);
+    const q = (name: string) => quoteIdentifier(type, name);
+    const unsupported = (table: string) => ({
+      table,
+      success: false,
+      error: `${action} 暂不支持 ${info.label}（仅 MySQL / PostgreSQL / SQLite 提供等价操作）`
+    });
+
+    // SQLite 的 VACUUM / integrity_check 作用于整库，不能按表重复执行
+    if (info.kind === 'sqlite' && action !== 'analyze') {
+      const sql = action === 'optimize' ? 'VACUUM' : 'PRAGMA integrity_check';
+      try {
+        const result = await dataSource.query(sql);
+        return { results: [{ table: '*', success: true, sql, result }], dialect: info.kind };
+      } catch (e: any) {
+        return { results: [{ table: '*', success: false, sql, error: e?.message || String(e) }], dialect: info.kind };
+      }
+    }
+
+    const statementFor = (table: string): string | null => {
+      switch (info.kind) {
+        case 'mysql':
+          return `${action.toUpperCase()} TABLE ${q(table)}`;
+        case 'postgres':
+        case 'cockroachdb':
+          if (action === 'analyze') return `ANALYZE ${q(table)}`;
+          if (action === 'optimize') return `VACUUM ANALYZE ${q(table)}`;
+          return null;
+        case 'sqlite':
+          return action === 'analyze' ? `ANALYZE ${q(table)}` : null;
+        default:
+          return null;
+      }
+    };
+
+    const results: any[] = [];
+    for (const table of tables) {
+      const sql = statementFor(table.name);
+      if (!sql) {
+        results.push(unsupported(table.name));
+        continue;
+      }
+      try {
+        const result = await dataSource.query(sql);
+        results.push({ table: table.name, success: true, sql, result });
+      } catch (e: any) {
+        results.push({ table: table.name, success: false, sql, error: e?.message || String(e) });
+      }
+    }
+    return { results, dialect: info.kind };
+  }
+
+  /**
+   * 批量导入：文件解析在浏览器完成，这里接收行数组并走各方言 bulkInsert。
+   * 按表结构过滤未知列并做轻量类型转换（CSV 里一切都是字符串）。
+   */
+  async importData(
+    connectionId: string,
+    databaseName: string,
+    tableName: string,
+    rows: any[]
+  ): Promise<{ imported: number; table: string }> {
+    if (!Array.isArray(rows)) throw new Error('rows must be an array');
+    const dataSource = await this.connectionService.getActiveConnection(connectionId, databaseName);
+    const type = String(dataSource.options.type || '');
+    const service = this.getDatabaseService(type);
+
+    // MongoDB 是 schemaless：空集合 getColumns 返回空，不能按列归一化把全部文档过滤掉。
+    if (type === 'mongodb') {
+      const docs = rows.filter((row) => row && typeof row === 'object' && !Array.isArray(row));
+      if (docs.length === 0) return { imported: 0, table: tableName };
+      await service.bulkInsert(dataSource, databaseName, tableName, docs);
+      return { imported: docs.length, table: tableName };
+    }
+
+    const columns = await service.getColumns(dataSource, databaseName, tableName);
+    const knownNames = new Set(
+      (Array.isArray(columns) ? columns : [])
+        .map((column: any) => String(column?.name ?? '').trim())
+        .filter(Boolean)
+    );
+    // 纯函数保留所有输入行的列全集；导入时仍需跳过完全不含已知列的空行。
+    const clean = normalizeImportRows(rows, columns).filter((_, index) => {
+      const row = rows[index];
+      return !!row && typeof row === 'object' &&
+        Object.keys(row).some((key) => knownNames.has(key.trim()));
+    });
+
+    if (clean.length === 0) return { imported: 0, table: tableName };
+    await service.bulkInsert(dataSource, databaseName, tableName, clean);
+    return { imported: clean.length, table: tableName };
+  }
+
+  /** 优化数据库 */
   async optimizeDatabase(connectionId: string, databaseName: string): Promise<any> {
-    const dataSource = await this.connectionService.getActiveConnection(connectionId, databaseName);
-    const databaseService = this.getDatabaseService(dataSource.options.type as string);
-    
-    const tables = await databaseService.getTables(dataSource, databaseName);
-    const results = [];
-    
-    for (const table of tables) {
-      try {
-        const result = await dataSource.query(`OPTIMIZE TABLE \`${table.name}\``);
-        results.push({ table: table.name, success: true, result });
-      } catch (error) {
-        results.push({ table: table.name, success: false, error: error.message });
-      }
-    }
-    
-    return { results };
+    return this.runMaintenance(connectionId, databaseName, 'optimize');
   }
 
-  /**
-   * 分析表
-   */
+  /** 分析表 */
   async analyzeTables(connectionId: string, databaseName: string): Promise<any> {
-    const dataSource = await this.connectionService.getActiveConnection(connectionId, databaseName);
-    const databaseService = this.getDatabaseService(dataSource.options.type as string);
-    
-    const tables = await databaseService.getTables(dataSource, databaseName);
-    const results = [];
-    
-    for (const table of tables) {
-      try {
-        const result = await dataSource.query(`ANALYZE TABLE \`${table.name}\``);
-        results.push({ table: table.name, success: true, result });
-      } catch (error) {
-        results.push({ table: table.name, success: false, error: error.message });
-      }
-    }
-    
-    return { results };
+    return this.runMaintenance(connectionId, databaseName, 'analyze');
   }
 
-  /**
-   * 修复表
-   */
+  /** 修复表 */
   async repairTables(connectionId: string, databaseName: string): Promise<any> {
-    const dataSource = await this.connectionService.getActiveConnection(connectionId, databaseName);
-    const databaseService = this.getDatabaseService(dataSource.options.type as string);
-    
-    const tables = await databaseService.getTables(dataSource, databaseName);
-    const results = [];
-    
-    for (const table of tables) {
-      try {
-        const result = await dataSource.query(`REPAIR TABLE \`${table.name}\``);
-        results.push({ table: table.name, success: true, result });
-      } catch (error) {
-        results.push({ table: table.name, success: false, error: error.message });
-      }
-    }
-    
-    return { results };
+    return this.runMaintenance(connectionId, databaseName, 'repair');
   }
 
   /**

@@ -1,14 +1,19 @@
 import * as http from "node:http";
 import * as https from "node:https";
+import * as fs from "node:fs";
 import { ConnectionService } from './service/connection.service';
 import { DatabaseService } from './service/database/database.service';
 import { dataModelOf } from './core/dialect';
+import { getDataPath, ensureDataDir } from './utils/data-dir';
 
 // 远程代理相关常量
 const REMOTE_ID_SEP = '::';
 const REMOTE_TOKEN_HEADER = 'x-db-tool-token';
-// 代理请求标记：用于识别"本请求本身来自代理"，避免远程地址指向自身(或互指)时无限递归合并
+// 代理请求标记：旧版单行兼容——收到该标记的 getConnections 只返回本服务本地连接。
+// 新版多级链路改用 x-db-tool-proxy-chain 记录经过的 URL，既能递归合并又能防环。
 const REMOTE_PROXY_HEADER = 'x-db-tool-proxy';
+const REMOTE_CHAIN_HEADER = 'x-db-tool-proxy-chain';
+const MAX_PROXY_HOPS = 5;
 
 // 永不转发的路由：只作用于本地连接配置（无远程对应物或需要本地语义）
 const LOCAL_ONLY_ROUTES = new Set<string>([
@@ -32,9 +37,30 @@ function isRemoteConnection(conn: any): boolean {
   return !!conn && conn.type === 'remote';
 }
 
+/** 深拷贝连接 options，并移除不应下发的远程访问令牌（混合版本兼容） */
+function cloneOptionsWithoutRemoteToken(options: any): any {
+  if (!options || typeof options !== 'object') return options;
+  let cloned: any;
+  try {
+    cloned = JSON.parse(JSON.stringify(options));
+  } catch {
+    cloned = Array.isArray(options) ? [...options] : { ...options };
+  }
+  if (cloned && typeof cloned === 'object' && !Array.isArray(cloned)) {
+    delete cloned.remoteToken;
+  }
+  return cloned;
+}
+
 /** 从请求中取出被操作连接的 id（body 或路径段） */
-function extractConnId(pathname: string, body: any): string | undefined {
+export function extractConnId(pathname: string, body: any): string | undefined {
   if (pathname.startsWith('/api/database/truncateTable/') || pathname.startsWith('/api/database/dropTable/')) {
+    const parts = pathname.split('/').filter(Boolean);
+    return parts[3];
+  }
+  // health 路径允许 body 为空：复合 id 必须在路径段中可读；有 body.id 时仍保持旧优先级。
+  if (pathname.startsWith('/api/database/health/') && body && typeof body.id === 'string') return body.id;
+  if (pathname.startsWith('/api/database/health/')) {
     const parts = pathname.split('/').filter(Boolean);
     return parts[3];
   }
@@ -46,7 +72,7 @@ function extractConnId(pathname: string, body: any): string | undefined {
  * 拆分复合 id：proxyId::remoteConnId。
  * remoteConnId 自身可能仍是复合 id（多级代理），必须保留剩余部分，不能用 split 截断。
  */
-function splitProxyId(connId: string): { proxyId: string; remoteConnId: string } | null {
+export function splitProxyId(connId: string): { proxyId: string; remoteConnId: string } | null {
   const idx = connId.indexOf(REMOTE_ID_SEP);
   if (idx <= 0) return null;
   return {
@@ -170,18 +196,51 @@ async function postRemote(
   return await postRemoteByNodeHttp(url, body, headers, timeoutMs);
 }
 
-/** 构造带令牌与代理标记的请求头 */
-function buildRemoteHeaders(proxyConn: any): Record<string, string> {
-  const headers: Record<string, string> = { [REMOTE_PROXY_HEADER]: '1' };
+/** 构造带令牌与链路信息的请求头。proxyMarker=false 时允许对端递归合并自己的代理。 */
+export function buildRemoteHeaders(
+  proxyConn: any,
+  opts: { proxyMarker?: boolean; chain?: string[] } = {}
+): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (opts.proxyMarker !== false) headers[REMOTE_PROXY_HEADER] = '1';
+  const chain = opts.chain || [];
+  if (chain.length > 0) headers[REMOTE_CHAIN_HEADER] = chain.join(',');
   const token = proxyConn?.options?.remoteToken;
   if (token) headers[REMOTE_TOKEN_HEADER] = String(token);
   return headers;
 }
 
+/** 纯判断：base 是否已出现在链路中（用于阻止代理互指导致的递归） */
+export function hasProxyLoop(base: string, chain: string[]): boolean {
+  return !!base && chain.includes(base);
+}
+
+/** 纯判断：链路深度是否已达到 5 跳上限（当前 URL 尚未加入 chain） */
+export function isProxyHopLimitReached(chain: string[]): boolean {
+  return chain.length >= MAX_PROXY_HOPS;
+}
+
+function remoteBaseOf(proxyConn: any): string {
+  return String(proxyConn?.options?.remoteUrl || '').replace(/\/+$/, '');
+}
+
+export function chainFromHeaders(headers?: any): string[] {
+  return String(headers?.[REMOTE_CHAIN_HEADER] || '').split(',').map((s) => s.trim()).filter(Boolean);
+}
+
 /** 把请求原样转发到远程 db_tool 服务端（自动解包远程响应，避免二次包装） */
-async function proxyToRemote(proxyConn: any, remoteConnId: string, pathname: string, body: any): Promise<any> {
-  const base = String(proxyConn.options?.remoteUrl || '').replace(/\/+$/, '');
+async function proxyToRemote(
+  proxyConn: any,
+  remoteConnId: string,
+  pathname: string,
+  body: any,
+  chain: string[] = []
+): Promise<any> {
+  const base = remoteBaseOf(proxyConn);
   if (!base) throw new Error('远程代理连接缺少 remoteUrl');
+  if (hasProxyLoop(base, chain)) throw new Error(`检测到代理环路：${base}`);
+  if (isProxyHopLimitReached(chain)) throw new Error(`代理链路超过 ${MAX_PROXY_HOPS} 跳，已中止以防环`);
+  const nextChain = [...chain, base];
   let targetPath = pathname;
   if (pathname.startsWith('/api/database/truncateTable/') || pathname.startsWith('/api/database/dropTable/')) {
     const parts = pathname.split('/').filter(Boolean);
@@ -191,19 +250,37 @@ async function proxyToRemote(proxyConn: any, remoteConnId: string, pathname: str
     targetPath = '/' + parts.join('/');
   }
   const targetBody = { ...body, id: remoteConnId };
-  const env = await postRemote(`${base}${targetPath}`, targetBody, buildRemoteHeaders(proxyConn), 60000);
+  const env = await postRemote(
+    `${base}${targetPath}`,
+    targetBody,
+    buildRemoteHeaders(proxyConn, { proxyMarker: false, chain: nextChain }),
+    60000
+  );
   if (env && typeof env === 'object' && env.ret && env.ret !== 0) {
     throw new Error(env.msg || '远程服务执行失败');
   }
   return env?.data;
 }
 
-/** 拉取远程服务上的连接列表（用于网关模式合并，单层、过滤嵌套代理配置） */
-async function fetchRemoteConnections(proxyConn: any): Promise<{ list: any[]; error?: string }> {
-  const base = String(proxyConn.options?.remoteUrl || '').replace(/\/+$/, '');
+/**
+ * 拉取远程服务上的连接列表。不发送旧版 proxy 标记，因此远程端会递归合并它自己的代理；
+ * 通过 chain 记录已访问的 URL，detect 到环路或超过跳数上限时停止，避免无限递归。
+ */
+async function fetchRemoteConnections(
+  proxyConn: any,
+  chain: string[] = []
+): Promise<{ list: any[]; error?: string }> {
+  const base = remoteBaseOf(proxyConn);
   if (!base) return { list: [], error: '缺少 remoteUrl' };
+  if (hasProxyLoop(base, chain)) return { list: [], error: `检测到代理环路：${base}` };
+  if (isProxyHopLimitReached(chain)) return { list: [], error: `代理链路超过 ${MAX_PROXY_HOPS} 跳` };
   try {
-    const env = await postRemote(`${base}/api/database/getConnections`, {}, buildRemoteHeaders(proxyConn), 10000);
+    const env = await postRemote(
+      `${base}/api/database/getConnections`,
+      {},
+      buildRemoteHeaders(proxyConn, { proxyMarker: false, chain: [...chain, base] }),
+      10000
+    );
     if (env && env.ret && env.ret !== 0) {
       console.warn('[remote] 获取远程连接列表失败:', env.msg);
       return { list: [], error: env.msg || '远程服务返回错误' };
@@ -215,12 +292,13 @@ async function fetchRemoteConnections(proxyConn: any): Promise<{ list: any[]; er
   }
 }
 
-/** 网关模式：本地连接列表 = 本地连接 + 远程代理暴露的连接 */
-async function handleGetConnectionsWithProxy(): Promise<any[]> {
+/** 网关模式：本地连接列表 = 本地连接 + 各级远程代理暴露的连接（支持 A→B→C 多级链路） */
+async function handleGetConnectionsWithProxy(headers?: any): Promise<any[]> {
   const locals = await connectionService.getAllConnections();
+  const chain = chainFromHeaders(headers);
   // 并行拉取各远程服务，避免多个远程时串行等待
   const remoteResults = await Promise.all(
-    locals.map(conn => (isRemoteConnection(conn) ? fetchRemoteConnections(conn) : Promise.resolve(null)))
+    locals.map(conn => (isRemoteConnection(conn) ? fetchRemoteConnections(conn, chain) : Promise.resolve(null)))
   );
   const result: any[] = [];
   locals.forEach((conn, index) => {
@@ -232,15 +310,21 @@ async function handleGetConnectionsWithProxy(): Promise<any[]> {
     // 代理配置本身保留（用于编辑/删除），标记 _isProxy
     result.push({ ...conn, _isProxy: true, _remoteError: remote?.error });
     for (const rc of remote?.list || []) {
-      if (rc.type === 'remote' || rc._isProxy) continue; // 不暴露嵌套代理配置
+      // 代理配置本身（含 remoteUrl/token）不能作为可操作的数据库连接暴露；
+      // 旧版本可能只靠 type='remote' 标记，混合版本下两种标记都要过滤。
+      if (rc.type === 'remote' || rc._isProxy) continue;
       const safe = { ...rc };
       delete safe.password; // 不把远程库的密码下发到客户端
+      if (safe.options !== undefined) safe.options = cloneOptionsWithoutRemoteToken(safe.options);
+      // 保留远程端已拼好的代理链：A::B::C，而不是把中间跳数丢掉
+      const proxyChain = rc._proxyId ? `${conn.id}${REMOTE_ID_SEP}${rc._proxyId}` : conn.id;
       result.push({
         ...safe,
         id: `${conn.id}${REMOTE_ID_SEP}${rc.id}`,
-        _proxyId: conn.id,
+        _proxyId: proxyChain,
         _remote: true,
-        _remoteName: conn.name
+        _remoteName: rc._remoteName ? `${conn.name} → ${rc._remoteName}` : conn.name,
+        _hops: (Number(rc._hops) || 0) + 1
       });
     }
   });
@@ -259,6 +343,109 @@ async function testRemoteConnection(conn: any): Promise<boolean> {
 // 初始化服务实例
 const connectionService = new ConnectionService();
 const databaseService = new DatabaseService();
+
+// ---------------- 定时备份（进程内调度） ----------------
+
+interface BackupSchedule {
+  id: string;
+  connectionId: string;
+  databaseName: string;
+  intervalMinutes: number;
+  enabled: boolean;
+  createdAt: number;
+  lastRunAt?: number;
+}
+
+const BACKUP_SCHEDULE_FILE = 'backup-schedules.json';
+
+function loadBackupSchedules(): BackupSchedule[] {
+  try {
+    const raw = fs.readFileSync(getDataPath(BACKUP_SCHEDULE_FILE), 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((s) => s && s.id && s.connectionId) : [];
+  } catch {
+    return [];
+  }
+}
+
+// 所有备份计划的 load-modify-save（增删改/手动执行/定时扫描）共用一条串行队列，避免并发覆盖。
+let scheduleTaskQueue: Promise<void> = Promise.resolve();
+function enqueueScheduleTask<T>(task: () => Promise<T>): Promise<T> {
+  const result = scheduleTaskQueue.then(task);
+  scheduleTaskQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+function saveBackupSchedules(schedules: BackupSchedule[]): void {
+  ensureDataDir();
+  const target = getDataPath(BACKUP_SCHEDULE_FILE);
+  const temp = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    fs.writeFileSync(temp, JSON.stringify(schedules, null, 2), 'utf8');
+    fs.renameSync(temp, target);
+  } catch (e) {
+    try {
+      fs.unlinkSync(temp);
+    } catch {
+      // 临时文件可能尚未创建或已被清理，忽略二次错误
+    }
+    throw e;
+  }
+}
+
+const inFlightScheduleIds = new Set<string>();
+
+/** 执行单个计划：成功才更新 lastRunAt，失败时保留原值供下一分钟重试。 */
+async function executeBackupSchedule(schedule: BackupSchedule): Promise<string> {
+  if (inFlightScheduleIds.has(schedule.id)) throw new Error(`备份计划正在执行: ${schedule.id}`);
+  inFlightScheduleIds.add(schedule.id);
+  try {
+    const result = await databaseService.backupDatabase(schedule.connectionId, schedule.databaseName, {
+      scheduleId: schedule.id
+    });
+    schedule.lastRunAt = Date.now();
+    return result;
+  } finally {
+    inFlightScheduleIds.delete(schedule.id);
+  }
+}
+
+let backupSweepRunning = false;
+
+/** 每分钟检查一次到期的计划；仅在本服务进程存活期间运行。 */
+async function runDueBackups(): Promise<void> {
+  if (backupSweepRunning) return; // 全局重入保护：上一轮未结束（含备份 I/O）时直接跳过本次 tick
+  backupSweepRunning = true;
+  try {
+    await enqueueScheduleTask(async () => {
+      const schedules = loadBackupSchedules();
+      const now = Date.now();
+      let changed = false;
+      for (const s of schedules) {
+        if (!s.enabled || inFlightScheduleIds.has(s.id)) continue;
+        const intervalMs = Math.max(1, Number(s.intervalMinutes) || 60) * 60 * 1000;
+        if (now - (s.lastRunAt || 0) < intervalMs) continue;
+        try {
+          await executeBackupSchedule(s);
+          changed = true;
+        } catch (e: any) {
+          console.warn(`[backup-schedule] ${s.connectionId}/${s.databaseName} 备份失败:`, e?.message || e);
+        }
+      }
+      if (changed) saveBackupSchedules(schedules);
+    });
+  } finally {
+    backupSweepRunning = false;
+  }
+}
+
+const backupScheduler = setInterval(() => {
+  runDueBackups().catch((e: any) => {
+    console.warn('[backup-schedule] 定时检查失败:', e?.message || e);
+  });
+}, 60 * 1000);
+// 不阻止进程退出（VSCode 扩展宿主 / CLI 也会导入本模块）
+(backupScheduler as any).unref?.();
 
 
 // 数据库相关路由处理
@@ -279,7 +466,7 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       if (headers && headers[REMOTE_PROXY_HEADER]) {
         return await connectionService.getAllConnections();
       }
-      return await handleGetConnectionsWithProxy();
+      return await handleGetConnectionsWithProxy(headers);
     }
 
     // 远程代理连接本身的测试：直接探活远程服务
@@ -291,7 +478,7 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
     // 覆盖数据操作（查询/建表/改结构等）与连接配置的增删改
     const proxy = await resolveRemoteProxy(pathname, body);
     if (proxy) {
-      return await proxyToRemote(proxy.proxyConn, proxy.remoteConnId, pathname, body);
+      return await proxyToRemote(proxy.proxyConn, proxy.remoteConnId, pathname, body, chainFromHeaders(headers));
     }
 
     // 对「远程代理配置」本身做数据操作时给出明确提示（配置本身的增删改是允许的）
@@ -339,6 +526,24 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
     if (pathname === '/api/database/testConnection') {
       const result = await connectionService.testConnection(body);
       return result;
+    }
+
+    // /api/database/health/:id/:database（或 ?id=...）——连通性探活。
+    // 客户端 checkDatabaseHealth 早在 UI 前就声明了此路由，但此前服务端没有实现。
+    if (pathname === '/api/database/health' || pathname.startsWith('/api/database/health/')) {
+      const parts = pathname.split('/').filter(Boolean);
+      const id = extractConnId(pathname, body);
+      if (!id) throw Error('Missing parameter: id');
+      const database = body?.database || parts[4];
+      if (database) {
+        // 指定库时真正连接并读取库信息，失败由 getDatabaseInfo 抛出异常返回。
+        const info = await databaseService.getDatabaseInfo(id, database);
+        if (!info) throw Error(`数据库不存在: ${database}`);
+        return { healthy: true, database };
+      }
+      // 未指定库时保留列库检查，适用于关系型与文档型；不执行方言专有 SQL。
+      const databases = await databaseService.getDatabases(id);
+      return { healthy: true, databaseCount: Array.isArray(databases) ? databases.length : 0 };
     }
 
     // /api/database/getDatabases
@@ -485,6 +690,70 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       return { success: true, result };
     }
 
+    // 定时备份计划：配置持久化在数据目录，调度由本进程每分钟检查一次
+    if (pathname === '/api/database/getBackupSchedules') {
+      return { schedules: loadBackupSchedules() };
+    }
+    if (pathname === '/api/database/addBackupSchedule') {
+      const { connectionId, databaseName, intervalMinutes = 60, enabled = true } = body || {};
+      if (!connectionId || !databaseName) throw Error('Missing parameters: connectionId, databaseName');
+      return await enqueueScheduleTask(async () => {
+        const schedules = loadBackupSchedules();
+        const item: BackupSchedule = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          connectionId,
+          databaseName,
+          intervalMinutes: Math.max(1, Math.floor(Number(intervalMinutes) || 60)),
+          enabled: !!enabled,
+          createdAt: Date.now()
+        };
+        schedules.push(item);
+        saveBackupSchedules(schedules);
+        return { schedule: item };
+      });
+    }
+    if (pathname === '/api/database/updateBackupSchedule') {
+      const { id, ...updates } = body || {};
+      if (!id) throw Error('Missing parameter: id');
+      return await enqueueScheduleTask(async () => {
+        const schedules = loadBackupSchedules();
+        const item = schedules.find((s) => s.id === id);
+        if (!item) throw Error(`备份计划不存在: ${id}`);
+        // 只接受可编辑字段，禁止外部改写 lastRunAt / createdAt / id 等运行时字段。
+        if (updates.connectionId !== undefined) item.connectionId = String(updates.connectionId);
+        if (updates.databaseName !== undefined) item.databaseName = String(updates.databaseName);
+        if (updates.intervalMinutes !== undefined) {
+          item.intervalMinutes = Math.max(1, Math.floor(Number(updates.intervalMinutes) || 60));
+        }
+        if (updates.enabled !== undefined) item.enabled = !!updates.enabled;
+        saveBackupSchedules(schedules);
+        return { schedule: item };
+      });
+    }
+    if (pathname === '/api/database/deleteBackupSchedule') {
+      const { id } = body || {};
+      if (!id) throw Error('Missing parameter: id');
+      return await enqueueScheduleTask(async () => {
+        const schedules = loadBackupSchedules();
+        const kept = schedules.filter((s) => s.id !== id);
+        if (kept.length === schedules.length) throw Error(`备份计划不存在: ${id}`);
+        saveBackupSchedules(kept);
+        return { success: true };
+      });
+    }
+    if (pathname === '/api/database/runBackupSchedule') {
+      const { id } = body || {};
+      if (!id) throw Error('Missing parameter: id');
+      return await enqueueScheduleTask(async () => {
+        const schedules = loadBackupSchedules();
+        const schedule = schedules.find((s) => s.id === id);
+        if (!schedule) throw Error(`备份计划不存在: ${id}`);
+        const result = await executeBackupSchedule(schedule);
+        saveBackupSchedules(schedules);
+        return { success: true, result };
+      });
+    }
+
     // /api/database/restore
     if (pathname === '/api/database/restore') {
       const { id, databaseName, filePath, options } = body;
@@ -627,6 +896,13 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
 
       const result = await databaseService.syncTable(id, syncConfig);
       return result;
+    }
+
+    // /api/database/importData：浏览器解析文件后按批提交行数组，服务端按方言 bulkInsert
+    if (pathname === '/api/database/importData') {
+      const { id, database, table, rows } = body;
+      if (!id || !database || !table || !Array.isArray(rows)) throw Error('Missing parameters: id, database, table, rows');
+      return await databaseService.importData(id, database, table, rows);
     }
 
     // /api/database/insertData
@@ -883,6 +1159,11 @@ function generateUpdateSQL(dbType: string, tableName: string, data: any, where: 
     })
     .join(' AND ');
 
+  // ClickHouse 的 MergeTree 不支持标准 UPDATE；必须用 ALTER TABLE ... UPDATE（DELETE 同理）。
+  // mutation 默认是异步的，加 mutations_sync=1 等待完成，避免 UI 立即刷新仍读到旧值。
+  if (dbType === 'clickhouse') {
+    return `ALTER TABLE ${dbService.quoteIdentifier(tableName)} UPDATE ${setClause} WHERE ${whereClause} SETTINGS mutations_sync = 1;`;
+  }
   return `UPDATE ${dbService.quoteIdentifier(tableName)} SET ${setClause} WHERE ${whereClause};`;
 }
 
@@ -896,6 +1177,9 @@ function generateDeleteSQL(dbType: string, tableName: string, where: any, dbServ
     })
     .join(' AND ');
 
+  if (dbType === 'clickhouse') {
+    return `ALTER TABLE ${dbService.quoteIdentifier(tableName)} DELETE WHERE ${whereClause} SETTINGS mutations_sync = 1;`;
+  }
   return `DELETE FROM ${dbService.quoteIdentifier(tableName)} WHERE ${whereClause};`;
 }
 

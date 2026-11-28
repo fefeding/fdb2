@@ -380,6 +380,23 @@ export class DatabaseService {
   }
 
   /**
+   * 批量导入：文件已在浏览器解析为行数组，服务端按方言 bulkInsert
+   */
+  async importData(
+    connectionId: string,
+    database: string,
+    tableName: string,
+    rows: any[]
+  ) {
+    return request('/api/database/importData', {
+      id: connectionId,
+      database,
+      table: tableName,
+      rows
+    });
+  }
+
+  /**
    * 更新数据
    */
   async updateData(
@@ -452,6 +469,31 @@ export class DatabaseService {
     options?: any
   ) {
     return request('/api/database/backup', { id: connectionId, databaseName: database, options });
+  }
+
+  /** 获取定时备份计划 */
+  async getBackupSchedules() {
+    return request('/api/database/getBackupSchedules', {});
+  }
+
+  /** 新增定时备份计划 */
+  async addBackupSchedule(connectionId: string, database: string, intervalMinutes = 60, enabled = true) {
+    return request('/api/database/addBackupSchedule', { connectionId, databaseName: database, intervalMinutes, enabled });
+  }
+
+  /** 修改定时备份计划（intervalMinutes / enabled 等） */
+  async updateBackupSchedule(id: string, updates: any) {
+    return request('/api/database/updateBackupSchedule', { id, ...updates });
+  }
+
+  /** 删除定时备份计划 */
+  async deleteBackupSchedule(id: string) {
+    return request('/api/database/deleteBackupSchedule', { id });
+  }
+
+  /** 立即执行一次备份计划 */
+  async runBackupSchedule(id: string) {
+    return request('/api/database/runBackupSchedule', { id });
   }
 
   /**

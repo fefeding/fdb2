@@ -96,11 +96,18 @@
               <div class="form-grid">
                 <div class="form-group">
                   <label>{{ $t('importExport.databaseConnection') }}</label>
-                  <select v-model="importConfig.connectionId" class="form-input">
+                  <select v-model="importConfig.connectionId" @change="loadImportDatabases" class="form-input">
                     <option value="">{{ $t('importExport.selectConnection') }}</option>
                     <option v-for="connection in connections" :key="connection.id" :value="connection.id">
                       {{ connection.name }}
                     </option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label>{{ $t('importExport.database') }}</label>
+                  <select v-model="importConfig.database" class="form-input" :disabled="!importConfig.connectionId">
+                    <option value="">{{ $t('importExport.selectDatabase') }}</option>
+                    <option v-for="db in importDatabases" :key="db" :value="db">{{ db }}</option>
                   </select>
                 </div>
                 <div class="form-group">
@@ -109,6 +116,15 @@
                     <option value="">{{ $t('importExport.selectTable') }}</option>
                     <option v-for="table in tables" :key="table" :value="table">
                       {{ table }}
+                    </option>
+                  </select>
+                </div>
+                <div class="form-group" v-if="importConfig.mode === 'update'">
+                  <label>{{ $t('importExport.keyColumn') }}</label>
+                  <select v-model="importConfig.keyColumn" class="form-input">
+                    <option value="">{{ $t('importExport.selectKeyColumn') }}</option>
+                    <option v-for="column in importKeyColumns" :key="column" :value="column">
+                      {{ column }}
                     </option>
                   </select>
                 </div>
@@ -266,7 +282,7 @@
             <div class="form-grid">
               <div class="form-group">
                 <label>{{ $t('importExport.databaseConnection') }}</label>
-                <select v-model="exportConfig.connectionId" @change="loadTables" class="form-input">
+                <select v-model="exportConfig.connectionId" @change="loadExportDatabases" class="form-input">
                   <option value="">{{ $t('importExport.selectConnection') }}</option>
                   <option v-for="connection in connections" :key="connection.id" :value="connection.id">
                     {{ connection.name }}
@@ -274,10 +290,17 @@
                 </select>
               </div>
               <div class="form-group">
+                <label>{{ $t('importExport.database') }}</label>
+                <select v-model="exportConfig.database" @change="loadExportTables" class="form-input" :disabled="!exportConfig.connectionId">
+                  <option value="">{{ $t('importExport.selectDatabase') }}</option>
+                  <option v-for="db in exportDatabases" :key="db" :value="db">{{ db }}</option>
+                </select>
+              </div>
+              <div class="form-group">
                 <label>{{ $t('importExport.tableName') }}</label>
-                <select v-model="exportConfig.tableName" class="form-input" :disabled="!exportConfig.connectionId">
+                <select v-model="exportConfig.tableName" class="form-input" :disabled="!exportConfig.database">
                   <option value="">{{ $t('importExport.selectTable') }}</option>
-                  <option v-for="table in tables" :key="table" :value="table">
+                  <option v-for="table in exportTables" :key="table" :value="table">
                     {{ table }}
                   </option>
                 </select>
@@ -407,17 +430,22 @@
 </template>
 
 <script lang="ts" setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { ConnectionService } from '@/service/database';
+import { ConnectionService, DatabaseService } from '@/service/database';
 import type { ConnectionEntity } from '@/typings/database';
 import { exportDataToCSV, exportDataToJSON, exportDataToExcel, exportDataToSQL } from '../utils/export';
 import { readExcel, decodeBook } from '@/utils/xlsx';
 import { toast } from '@/utils/toast';
+import { modal } from '@/utils/modal';
 
 const { t } = useI18n();
 
+// 可选：从工作台打开时带入当前连接，免去重复选择
+const props = defineProps<{ initialConnectionId?: string }>();
+
 const connectionService = new ConnectionService();
+const databaseService = new DatabaseService();
 
 // 响应式数据
 const activeTab = ref('import');
@@ -427,20 +455,27 @@ const fileInput = ref<HTMLInputElement | null>(null);
 const isDragOver = ref(false);
 const connections = ref<ConnectionEntity[]>([]);
 const tables = ref<string[]>([]);
+const importDatabases = ref<string[]>([]);
+const importKeyColumns = ref<string[]>([]);
+const exportDatabases = ref<string[]>([]);
+const exportTables = ref<string[]>([]);
 
 // 导入配置
 const importConfig = ref({
   connectionId: '',
+  database: '',
   tableName: '',
   mode: 'insert',
   encoding: 'utf-8',
   delimiter: ',',
-  hasHeader: true
+  hasHeader: true,
+  keyColumn: ''
 });
 
 // 导出配置
 const exportConfig = ref({
   connectionId: '',
+  database: '',
   tableName: '',
   format: 'csv',
   encoding: 'utf-8',
@@ -506,9 +541,12 @@ const selectAllColumns = computed({
 });
 
 const isConfigValid = computed(() => {
-  return importConfig.value.connectionId && 
-         importConfig.value.tableName && 
-         selectedFiles.value.length > 0;
+  return Boolean(
+    importConfig.value.connectionId &&
+    importConfig.value.tableName &&
+    selectedFiles.value.length > 0 &&
+    (importConfig.value.mode !== 'update' || importConfig.value.keyColumn)
+  );
 });
 
 const isExportConfigValid = computed(() => {
@@ -529,18 +567,108 @@ async function loadConnections() {
   }
 }
 
-async function loadTables() {
-  if (!exportConfig.value.connectionId) return;
-  
+async function loadImportDatabases() {
+  const connectionId = importConfig.value.connectionId;
+  importConfig.value.tableName = '';
+  importConfig.value.keyColumn = '';
+  importKeyColumns.value = [];
+  tables.value = [];
+  if (!connectionId) return;
   try {
-    // 模拟加载表列表
-    tables.value = ['users', 'orders', 'products', 'categories', 'reviews'];
-    availableColumns.value = ['id', 'name', 'email', 'created_at', 'updated_at'];
-    selectedColumns.value = [...availableColumns.value];
+    const res = await databaseService.getDatabases(connectionId);
+    importDatabases.value = (res?.data || []) as string[];
+    importConfig.value.database = importDatabases.value[0] || '';
+    if (importConfig.value.database) await loadTablesFor(connectionId, importConfig.value.database);
   } catch (error) {
-    console.error('加载表列表失败:', error);
+    console.error('加载数据库列表失败:', error);
+    toast.error(t('importExport.loadConnectionFailed', { msg: error instanceof Error ? error.message : '' }));
   }
 }
+
+async function loadTablesFor(connectionId: string, database: string, target = tables) {
+  if (!connectionId || !database) {
+    target.value = [];
+    return;
+  }
+  try {
+    const res = await databaseService.getTables(connectionId, database);
+    target.value = ((res?.data || []) as any[]).map((t: any) => t.name).filter(Boolean);
+  } catch (error) {
+    console.error('加载表列表失败:', error);
+    target.value = [];
+  }
+}
+
+async function loadExportDatabases() {
+  const connectionId = exportConfig.value.connectionId;
+  exportDatabases.value = [];
+  exportTables.value = [];
+  exportConfig.value.database = '';
+  exportConfig.value.tableName = '';
+  availableColumns.value = [];
+  selectedColumns.value = [];
+  if (!connectionId) return;
+  try {
+    const res = await databaseService.getDatabases(connectionId);
+    if (exportConfig.value.connectionId !== connectionId) return;
+    exportDatabases.value = (res?.data || []) as string[];
+    exportConfig.value.database = exportDatabases.value[0] || '';
+    if (exportConfig.value.database) await loadExportTables();
+  } catch (error) {
+    console.error('加载导出数据库列表失败:', error);
+    toast.error(t('importExport.loadConnectionFailed', { msg: error instanceof Error ? error.message : '' }));
+  }
+}
+
+async function loadExportTables() {
+  const connectionId = exportConfig.value.connectionId;
+  const database = exportConfig.value.database;
+  exportTables.value = [];
+  exportConfig.value.tableName = '';
+  availableColumns.value = [];
+  selectedColumns.value = [];
+  await loadTablesFor(connectionId, database, exportTables);
+}
+
+// 选中导出表后读取真实列，供列筛选使用
+watch(() => exportConfig.value.tableName, async (tableName) => {
+  if (!tableName) return;
+  try {
+    const res = await databaseService.getTableInfo(
+      exportConfig.value.connectionId,
+      exportConfig.value.database,
+      tableName
+    );
+    const cols = (res?.data?.columns || []) as any[];
+    availableColumns.value = cols.map((c) => c.name);
+    selectedColumns.value = [...availableColumns.value];
+  } catch (error) {
+    console.error('加载列信息失败:', error);
+  }
+});
+
+// 选中导入表后读取真实列，供更新模式的键列选择使用
+watch(() => importConfig.value.tableName, async (tableName) => {
+  importConfig.value.keyColumn = '';
+  importKeyColumns.value = [];
+  if (!tableName || !importConfig.value.connectionId || !importConfig.value.database) return;
+  try {
+    const res = await databaseService.getTableInfo(
+      importConfig.value.connectionId,
+      importConfig.value.database,
+      tableName
+    );
+    if (importConfig.value.tableName !== tableName) return;
+    const cols = (res?.data?.columns || []) as any[];
+    importKeyColumns.value = cols.map((c) => c.name).filter(Boolean);
+    const primaryColumn = cols.find((c) => c.isPrimary)?.name;
+    if (primaryColumn && importKeyColumns.value.includes(primaryColumn)) {
+      importConfig.value.keyColumn = primaryColumn;
+    }
+  } catch (error) {
+    console.error('加载导入表列信息失败:', error);
+  }
+});
 
 function handleFileSelect(event: Event) {
   const files = (event.target as HTMLInputElement).files;
@@ -693,7 +821,13 @@ async function startImport() {
     toast.error(t('importExport.selectFileAndConfig'));
     return;
   }
-  
+
+  const mode = importConfig.value.mode;
+  if (mode === 'update' && !importConfig.value.keyColumn) {
+    toast.warning(t('importExport.selectKeyColumnFirst'));
+    return;
+  }
+
   try {
     const file = selectedFiles.value[0];
     if (!file) {
@@ -701,37 +835,83 @@ async function startImport() {
       return;
     }
     const data = await parseFile(file);
-    
+    const connectionId = importConfig.value.connectionId;
+    const database = importConfig.value.database;
+    const table = importConfig.value.tableName;
+
     importProgress.value.total = data.length;
     importProgress.value.current = 0;
     importProgress.value.message = t('importExport.preparingImport');
     importProgress.value.status = 'processing';
     importComplete.value = false;
     importResult.value = { success: 0, failed: 0, errors: [] };
-    
-    // 模拟导入过程
-    for (let i = 0; i < data.length; i++) {
-      // 模拟插入延迟
-      await new Promise(resolve => setTimeout(resolve, 50));
-      
-      importProgress.value.current = i + 1;
-      importProgress.value.message = t('importExport.importingRecord', { n: i + 1 });
-      
-      // 模拟成功/失败的概率
-      const isSuccess = Math.random() > 0.05; // 95%成功率
-      if (isSuccess) {
-        importResult.value.success++;
-      } else {
-        importResult.value.failed++;
-        importResult.value.errors.push(t('importExport.importingRecord', { n: i + 1 }) + ' ' + t('common.error'));
+
+    if (mode === 'replace') {
+      const confirmed = await modal.confirm(t('importExport.confirmReplace', { table }));
+      if (!confirmed) {
+        currentStep.value = 3;
+        return;
+      }
+      importProgress.value.message = t('explorer.truncatingTable', { name: table });
+      const truncateResp = await databaseService.truncateTable(connectionId, database, table);
+      if (truncateResp?.ret !== undefined && truncateResp.ret !== 0) {
+        throw new Error(truncateResp?.msg || t('explorer.truncateTableFailed'));
       }
     }
-    
-    importProgress.value.status = 'completed';
+
+    if (mode === 'update') {
+      const keyColumn = importConfig.value.keyColumn;
+      for (let i = 0; i < data.length; i++) {
+        const row = data[i];
+        const keyValue = row?.[keyColumn];
+        if (keyValue === undefined || keyValue === null || String(keyValue).trim() === '') {
+          importResult.value.failed++;
+          importResult.value.errors.push(t('importExport.skipEmptyKey', { n: i + 1, column: keyColumn }));
+        } else {
+          try {
+            const where = { [keyColumn]: keyValue };
+            const rowData = { ...row };
+            const resp = await databaseService.updateData(connectionId, database, table, rowData, where);
+            if (resp?.ret !== undefined && resp.ret !== 0) {
+              importResult.value.failed++;
+              importResult.value.errors.push(t('importExport.rowError', { n: i + 1, msg: resp?.msg || t('importExport.updateFailed') }));
+            } else {
+              importResult.value.success++;
+            }
+          } catch (error: any) {
+            importResult.value.failed++;
+            importResult.value.errors.push(t('importExport.rowError', { n: i + 1, msg: error?.msg || error?.message || error || t('importExport.updateFailed') }));
+          }
+        }
+        importProgress.value.current = i + 1;
+        importProgress.value.message = t('importExport.importingRecord', { n: importProgress.value.current });
+      }
+    } else {
+      // 分批提交：服务端按方言 bulkInsert，避免单次请求过大
+      const batchSize = 500;
+      for (let i = 0; i < data.length; i += batchSize) {
+        const batch = data.slice(i, i + batchSize);
+        try {
+          const resp = await databaseService.importData(connectionId, database, table, batch);
+          importResult.value.success += resp?.data?.imported ?? batch.length;
+        } catch (error: any) {
+          importResult.value.failed += batch.length;
+          importResult.value.errors.push(t('importExport.rowRangeError', { start: i + 1, end: i + batch.length, msg: error?.msg || error?.message || error }));
+        }
+        importProgress.value.current = Math.min(data.length, i + batch.length);
+        importProgress.value.message = t('importExport.importingRecord', { n: importProgress.value.current });
+      }
+    }
+
+    importProgress.value.status = importResult.value.failed > 0 ? 'error' : 'completed';
     importComplete.value = true;
     importProgress.value.message = t('importExport.importDone');
-    
-    toast.success(t('importExport.importSuccessToast', { success: importResult.value.success, failed: importResult.value.failed }));
+    const toastMessage = t('importExport.importSuccessToast', { success: importResult.value.success, failed: importResult.value.failed });
+    if (importResult.value.failed > 0) {
+      toast.warning(toastMessage);
+    } else {
+      toast.success(toastMessage);
+    }
   } catch (error) {
     importProgress.value.status = 'error';
     importProgress.value.message = t('importExport.importFailedMsg');
@@ -785,61 +965,81 @@ function prevStep() {
 }
 
 
+/** 把 getTableData 的 { data: any[], total } 结果转换为对象数组，供导出工具使用 */
+function rowsToObjects(res: any): { columns: string[]; rows: any[] } {
+  const rawRows = Array.isArray(res?.data) ? res.data : [];
+  const rows = rawRows.filter((row: any): row is Record<string, any> =>
+    row !== null && typeof row === 'object' && !Array.isArray(row)
+  );
+  const firstRowColumns = rows.length > 0 ? Object.keys(rows[0]) : [];
+  const columns = firstRowColumns.length > 0 ? firstRowColumns : [...availableColumns.value];
+  return { columns, rows };
+}
+
+async function fetchExportRows(pageSize: number) {
+  return await databaseService.getTableData(
+    exportConfig.value.connectionId,
+    exportConfig.value.database,
+    exportConfig.value.tableName,
+    1,
+    pageSize,
+    exportConfig.value.whereCondition || undefined,
+    exportConfig.value.orderBy || undefined
+  );
+}
+
 async function previewExport() {
+  if (!exportConfig.value.connectionId || !exportConfig.value.database || !exportConfig.value.tableName) return;
   try {
-    // 模拟预览数据
-    exportPreview.value = [
-      { id: 1, name: '张三', email: 'zhangsan@example.com', created_at: '2024-01-01' },
-      { id: 2, name: '李四', email: 'lisi@example.com', created_at: '2024-01-02' },
-      { id: 3, name: '王五', email: 'wangwu@example.com', created_at: '2024-01-03' },
-      { id: 4, name: '赵六', email: 'zhaoliu@example.com', created_at: '2024-01-04' },
-      { id: 5, name: '钱七', email: 'qianqi@example.com', created_at: '2024-01-05' }
-    ];
-    exportTotalCount.value = 5000;
+    const resp = await fetchExportRows(100);
+    const { rows } = rowsToObjects(resp?.data);
+    exportPreview.value = rows;
+    exportTotalCount.value = resp?.data?.total ?? rows.length;
   } catch (error) {
     console.error('预览导出数据失败:', error);
+    toast.error(t('importExport.loadPreviewFailed', { msg: error instanceof Error ? error.message : '' }));
   }
 }
 
 async function startExport() {
-  if (!exportConfig.value.connectionId || !exportConfig.value.tableName) {
-    console.error('缺少导出配置');
+  if (!exportConfig.value.connectionId || !exportConfig.value.database || !exportConfig.value.tableName) {
+    toast.error(t('importExport.selectConnectionDatabaseTable'));
     return;
   }
-  
+
   isExporting.value = true;
-  
+
   try {
-    // 这里应该调用API获取实际数据
-    // const response = await databaseService.exportTableData(exportConfig.value);
-    
-    // 模拟数据
-    const mockData = [
-      { id: 1, name: '张三', email: 'zhangsan@example.com' },
-      { id: 2, name: '李四', email: 'lisi@example.com' },
-      { id: 3, name: '王五', email: 'wangwu@example.com' }
-    ];
-    
+    const limit = exportConfig.value.limit > 0 ? exportConfig.value.limit : 10000;
+    const resp = await fetchExportRows(limit);
+    let { columns, rows } = rowsToObjects(resp?.data);
+    // 只导出用户勾选的列
+    if (selectedColumns.value.length > 0) {
+      columns = columns.filter((c) => selectedColumns.value.includes(c));
+      rows = rows.map((row: any) => {
+        const picked: Record<string, any> = {};
+        columns.forEach((c) => { picked[c] = row[c]; });
+        return picked;
+      });
+    }
     const filename = `${exportConfig.value.tableName}_${new Date().getTime()}`;
-    
-    // 使用新的导出工具
     switch (exportConfig.value.format) {
-      case 'csv':
-        await exportDataToCSV(mockData, {}, filename + '.csv');
-        break;
       case 'json':
-        await exportDataToJSON(mockData, filename + '.json');
+        await exportDataToJSON(rows, filename + '.json');
         break;
       case 'xlsx':
-        await exportDataToExcel(mockData, {}, filename + '.xlsx');
+        await exportDataToExcel(rows, {}, filename + '.xlsx');
         break;
       case 'sql':
-        await exportDataToSQL(mockData, exportConfig.value.tableName, {}, filename + '.sql');
+        await exportDataToSQL(rows, exportConfig.value.tableName, {}, filename + '.sql');
         break;
+      default:
+        await exportDataToCSV(rows, {}, filename + '.csv');
     }
-    
+    toast.success(t('importExport.exportRowsSuccess', { n: rows.length }));
   } catch (error) {
     console.error('导出失败:', error);
+    toast.error(t('importExport.exportFailed', { msg: error instanceof Error ? error.message : String(error) }));
   } finally {
     isExporting.value = false;
   }
@@ -901,8 +1101,14 @@ function resetImport() {
 }
 
 // 生命周期
-onMounted(() => {
-  loadConnections();
+onMounted(async () => {
+  await loadConnections();
+  if (props.initialConnectionId) {
+    importConfig.value.connectionId = props.initialConnectionId;
+    exportConfig.value.connectionId = props.initialConnectionId;
+    await loadImportDatabases();
+    await loadExportDatabases();
+  }
 });
 </script>
 

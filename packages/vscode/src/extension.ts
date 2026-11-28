@@ -5,15 +5,17 @@ import * as vscode from 'vscode';
 import { DatabaseBridge } from './service/DatabaseBridge';
 import { DatabaseTreeProvider, DbTreeItem } from './providers/DatabaseTreeProvider';
 import { WebViewProvider } from './providers/WebViewProvider';
+import { isDocumentDb } from '../../../src/typings/database-types';
 
 let bridge: DatabaseBridge;
 let treeProvider: DatabaseTreeProvider;
 let webViewProvider: WebViewProvider;
 
 // 兜底：避免单个未捕获异常 / 未处理的 Promise 拒绝直接终止扩展宿主进程
-// （否则会导致调试宿主窗口关闭、所有 webview 面板丢失）。不打印调试日志。
-process.on('uncaughtException', () => {});
-process.on('unhandledRejection', () => {});
+// （否则会导致调试宿主窗口关闭、所有 webview 面板丢失）。
+// 静默吞掉会让排查完全无从下手，至少写入扩展宿主控制台。
+process.on('uncaughtException', (err) => console.error('[fdb2] uncaughtException:', err));
+process.on('unhandledRejection', (reason) => console.error('[fdb2] unhandledRejection:', reason));
 
 /**
  * 右键菜单 / 命令行传入的参数可能是：
@@ -58,6 +60,23 @@ const RATE_URL =
 
 function openRatingPage(): void {
   void vscode.env.openExternal(vscode.Uri.parse(RATE_URL));
+}
+
+/** 按连接方言引用标识符：MySQL/ClickHouse 用反引号，MSSQL 用方括号，其余用双引号。 */
+function quoteIdentifier(type: string, identifier: string): string {
+  const t = String(type || '').toLowerCase();
+  if (t === 'mysql' || t === 'mariadb' || t === 'clickhouse') return `\`${identifier}\``;
+  if (t === 'mssql' || t === 'sqlserver') return `[${identifier}]`;
+  return `"${identifier}"`;
+}
+
+/** 复制表名右键命令：关系型生成 SELECT，文档型生成等价的 mongo shell 查询。 */
+function buildSelectSQL(type: string, database?: string, table?: string): string {
+  if (isDocumentDb(type)) {
+    return `db.getCollection(${JSON.stringify(table || '')}).find().limit(100);`;
+  }
+  const db = database ? `${quoteIdentifier(type, database)}.` : '';
+  return `SELECT * FROM ${db}${quoteIdentifier(type, table || '')} LIMIT 100;`;
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -174,8 +193,8 @@ export function activate(context: vscode.ExtensionContext): void {
 
   register('dbtool.copySelectSQL', async (item?: any) => {
     if (!item?.table) return;
-    const db = item.database ? `\`${item.database}\`.` : '';
-    const sql = `SELECT * FROM ${db}\`${item.table}\` LIMIT 100;`;
+    const conn = await resolveConnection(item);
+    const sql = buildSelectSQL(String(conn?.type || ''), item.database, item.table);
     await vscode.env.clipboard.writeText(sql);
     vscode.window.showInformationMessage('已复制 SELECT 语句。');
   });

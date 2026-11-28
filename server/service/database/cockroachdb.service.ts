@@ -262,7 +262,7 @@ export class CockroachDBService extends BaseDatabaseService {
     const result = await dataSource.query(`
       SELECT 
         p.proname as name,
-        pg_get_userbyid(p.proowner).usename as owner,
+        pg_get_userbyid(p.proowner) as owner,
         pg_get_functiondef(p.oid) as definition
       FROM 
         pg_proc p

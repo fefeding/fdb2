@@ -30,7 +30,7 @@
                     <span>{{ $t('home.addConnection') }}</span>
                     <div class="btn-glow"></div>
                   </router-link>
-                  <router-link to="/database/explorer" class="btn-hero btn-secondary-hero">
+                  <router-link to="/database/sql-query" class="btn-hero btn-secondary-hero">
                     <i class="bi bi-terminal"></i>
                     <span>{{ $t('home.sqlQuery') }}</span>
                   </router-link>
@@ -320,7 +320,7 @@ onMounted(async () => {
 async function loadConnections() {
   try {
     const response = await connectionService.getAllConnections();
-    connections.value = response || [];
+    connections.value = (response as any)?.data || [];
   } catch (error) {
     console.error('加载连接列表失败:', error);
   }

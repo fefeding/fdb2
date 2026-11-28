@@ -19,11 +19,11 @@
         <div class="auto-refresh">
           <input type="checkbox" id="autoRefresh" v-model="autoRefresh" @change="toggleAutoRefresh">
           <label for="autoRefresh">{{ $t('monitor.autoRefresh') }}</label>
-          <select v-model="refreshInterval" @change="updateRefreshInterval">
-            <option value="5000">{{ $t('monitor.interval5s') }}</option>
-            <option value="10000">{{ $t('monitor.interval10s') }}</option>
-            <option value="30000">{{ $t('monitor.interval30s') }}</option>
-            <option value="60000">{{ $t('monitor.interval1m') }}</option>
+          <select v-model.number="refreshInterval" @change="updateRefreshInterval">
+            <option :value="5000">{{ $t('monitor.interval5s') }}</option>
+            <option :value="10000">{{ $t('monitor.interval10s') }}</option>
+            <option :value="30000">{{ $t('monitor.interval30s') }}</option>
+            <option :value="60000">{{ $t('monitor.interval1m') }}</option>
           </select>
         </div>
       </div>
@@ -49,8 +49,12 @@
           </div>
           <div class="status-info">
             <div class="status-title">{{ $t('monitor.responseTime') }}</div>
-            <div class="status-value">{{ connectionStatus?.responseTime || '-' }}ms</div>
-            <div class="status-detail">{{ getPerformanceLevel(connectionStatus?.responseTime) }}</div>
+            <div class="status-value">
+              {{ connectionStatus?.responseTime != null ? connectionStatus.responseTime + 'ms' : '—' }}
+            </div>
+            <div class="status-detail">
+              {{ connectionStatus?.responseTime != null ? getPerformanceLevel(connectionStatus.responseTime) : $t('monitor.noMetricData') }}
+            </div>
           </div>
         </div>
 
@@ -60,8 +64,10 @@
           </div>
           <div class="status-info">
             <div class="status-title">{{ $t('monitor.activeQueries') }}</div>
-            <div class="status-value">{{ connectionStatus?.activeQueries || 0 }}</div>
-            <div class="status-detail">{{ $t('monitor.totalQueries', { n: connectionStatus?.totalQueries || 0 }) }}</div>
+            <div class="status-value">{{ connectionStatus?.activeQueries ?? '—' }}</div>
+            <div class="status-detail">
+              {{ connectionStatus?.activeQueries != null ? $t('monitor.totalQueries', { n: connectionStatus.totalQueries || 0 }) : $t('monitor.noMetricData') }}
+            </div>
           </div>
         </div>
 
@@ -71,8 +77,8 @@
           </div>
           <div class="status-info">
             <div class="status-title">{{ $t('monitor.storageUsage') }}</div>
-            <div class="status-value">{{ formatBytes(connectionStatus?.storageUsed) }}</div>
-            <div class="status-detail">{{ $t('monitor.totalCapacity', { size: formatBytes(connectionStatus?.storageTotal) }) }}</div>
+            <div class="status-value">{{ storageText }}</div>
+            <div class="status-detail">{{ storageDetail }}</div>
           </div>
         </div>
       </div>
@@ -81,7 +87,7 @@
       <div class="charts-section">
         <div class="chart-container">
           <div class="chart-header">
-            <h3>{{ $t('monitor.queryPerfTrend') }}</h3>
+            <h3>{{ $t('monitor.tableCountByDatabase') }}</h3>
             <div class="chart-controls">
               <button 
                 v-for="range in timeRanges" 
@@ -101,7 +107,7 @@
 
         <div class="chart-container">
           <div class="chart-header">
-            <h3>{{ $t('monitor.connectionChanges') }}</h3>
+            <h3>{{ $t('monitor.procedureCountByDatabase') }}</h3>
           </div>
           <div class="chart-content">
             <div ref="connectionsChart" class="echart-container"></div>
@@ -159,7 +165,7 @@
           <div class="empty-state" v-else>
             <i class="bi bi-check-circle"></i>
             <p>{{ $t('monitor.noSlowQueries') }}</p>
-            <small>{{ $t('monitor.noSlowQueriesHint') }}</small>
+            <small>{{ $t('monitor.slowQueryUnavailable') }}</small>
           </div>
         </div>
       </div>
@@ -170,46 +176,9 @@
           <h3>{{ $t('monitor.resourceUsage') }}</h3>
         </div>
         
-        <div class="resources-grid">
-          <div class="resource-item">
-            <div class="resource-label">{{ $t('monitor.cpuUsage') }}</div>
-            <div class="resource-value">
-              <div class="resource-bar">
-                <div class="resource-fill cpu" :style="{ width: resources.cpu + '%' }"></div>
-              </div>
-              <span>{{ resources.cpu }}%</span>
-            </div>
-          </div>
-
-          <div class="resource-item">
-            <div class="resource-label">{{ $t('monitor.memoryUsage') }}</div>
-            <div class="resource-value">
-              <div class="resource-bar">
-                <div class="resource-fill memory" :style="{ width: resources.memory + '%' }"></div>
-              </div>
-              <span>{{ resources.memory }}%</span>
-            </div>
-          </div>
-
-          <div class="resource-item">
-            <div class="resource-label">{{ $t('monitor.diskIO') }}</div>
-            <div class="resource-value">
-              <div class="resource-bar">
-                <div class="resource-fill disk" :style="{ width: resources.disk + '%' }"></div>
-              </div>
-              <span>{{ resources.disk }}%</span>
-            </div>
-          </div>
-
-          <div class="resource-item">
-            <div class="resource-label">{{ $t('monitor.networkBandwidth') }}</div>
-            <div class="resource-value">
-              <div class="resource-bar">
-                <div class="resource-fill network" :style="{ width: resources.network + '%' }"></div>
-              </div>
-              <span>{{ resources.network }}%</span>
-            </div>
-          </div>
+        <div class="resources-empty">
+          <i class="bi bi-info-circle"></i>
+          <span>{{ $t('monitor.resourcesUnavailable') }}</span>
         </div>
       </div>
     </div>
@@ -226,7 +195,7 @@
 <script lang="ts" setup>
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { ConnectionService } from '@/service/database';
+import { ConnectionService, DatabaseService } from '@/service/database';
 import type { ConnectionEntity } from '@/typings/database';
 import * as echarts from 'echarts';
 import { chartTheme, onThemeChange } from '../utils/theme';
@@ -234,18 +203,21 @@ import { chartTheme, onThemeChange } from '../utils/theme';
 const { t } = useI18n();
 
 const connectionService = new ConnectionService();
+const databaseService = new DatabaseService();
+
+interface DatabaseMetric {
+  name: string;
+  tableCount: number;
+  procedureCount: number;
+  size: any;
+}
 
 // 响应式数据
 const selectedConnection = ref('');
 const connections = ref<ConnectionEntity[]>([]);
 const connectionStatus = ref<any>(null);
 const slowQueries = ref<any[]>([]);
-const resources = ref({
-  cpu: 0,
-  memory: 0,
-  disk: 0,
-  network: 0
-});
+const dbMetrics = ref<DatabaseMetric[]>([]);
 
 const isRefreshing = ref(false);
 const autoRefresh = ref(true);
@@ -266,74 +238,126 @@ const timeRanges = computed(() => [
   { label: t('monitor.timeRange7d'), value: '7d' }
 ]);
 
+function parseSizeToBytes(value: any): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value !== 'string') return null;
+  const match = value.trim().match(/^([\d.]+)\s*(B|KB|MB|GB|TB)$/i);
+  if (!match) return null;
+  const multipliers: Record<string, number> = {
+    B: 1,
+    KB: 1024,
+    MB: 1024 ** 2,
+    GB: 1024 ** 3,
+    TB: 1024 ** 4
+  };
+  const amount = match[1];
+  const unit = match[2];
+  if (!amount || !unit) return null;
+  const multiplier = multipliers[unit.toUpperCase()];
+  if (!multiplier) return null;
+  const num = Number(amount);
+  return Number.isFinite(num) ? num * multiplier : null;
+}
+
+const storageText = computed(() => {
+  const sizes = dbMetrics.value
+    .map((metric) => parseSizeToBytes(metric.size))
+    .filter((size): size is number => size !== null);
+  if (sizes.length > 0) return formatBytes(sizes.reduce((sum, size) => sum + size, 0));
+  const raw = dbMetrics.value.find((metric) => metric.size !== null && metric.size !== '')?.size;
+  return raw ? String(raw) : '—';
+});
+
+const storageDetail = computed(() => {
+  if (dbMetrics.value.length === 0) return t('monitor.storageNoStats');
+  return t('monitor.storageSource', { n: dbMetrics.value.length });
+});
+
 // 方法
 async function loadConnections() {
   try {
     const response = await connectionService.getAllConnections();
-    connections.value = response || [];
+    connections.value = (response as any)?.data || [];
   } catch (error) {
     console.error('加载连接列表失败:', error);
   }
 }
 
+function unwrapResponse(response: any): any {
+  return (response as any)?.data ?? response;
+}
+
 async function loadMonitorData() {
   if (!selectedConnection.value) return;
-  
+
   isRefreshing.value = true;
-  
+
   try {
-    // 模拟数据加载
-    await new Promise(resolve => setTimeout(resolve, 500));
-    
-    // 模拟连接状态
+    const connectionId = String(selectedConnection.value);
+    const connection = connections.value.find((item) => String(item.id) === connectionId);
+    // 后端没有实时响应速度/活跃查询接口，不编造指标
     connectionStatus.value = {
-      status: 'online',
-      uptime: '15天 3小时',
-      responseTime: Math.floor(Math.random() * 50) + 10,
-      activeQueries: Math.floor(Math.random() * 20) + 1,
-      totalQueries: 15420,
-      storageUsed: 1258291200,
-      storageTotal: 10737418240
+      status: connection?.enabled === false ? 'offline' : 'online',
+      uptime: '-'
     };
-    
-    // 模拟慢查询
-    slowQueries.value = [
-      {
-        id: 1,
-        timestamp: new Date(Date.now() - 5 * 60000),
-        executionTime: 2450,
-        type: 'SELECT',
-        sql: 'SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id WHERE o.status = "pending" AND c.created_at > "2024-01-01"'
-      },
-      {
-        id: 2,
-        timestamp: new Date(Date.now() - 15 * 60000),
-        executionTime: 1890,
-        type: 'UPDATE',
-        sql: 'UPDATE products SET price = price * 1.1 WHERE category_id IN (SELECT id FROM categories WHERE name LIKE "%electronics%")'
-      },
-      {
-        id: 3,
-        timestamp: new Date(Date.now() - 30 * 60000),
-        executionTime: 3200,
-        type: 'DELETE',
-        sql: 'DELETE FROM user_sessions WHERE created_at < DATE_SUB(NOW(), INTERVAL 30 DAY) AND last_activity < DATE_SUB(NOW(), INTERVAL 7 DAY)'
+    // 后端没有慢查询采集接口，保持空列表并展示空状态
+    slowQueries.value = [];
+
+    const databasesResponse = await databaseService.getDatabases(connectionId);
+    const databasesData = unwrapResponse(databasesResponse);
+    const databaseNames = (Array.isArray(databasesData?.databases)
+      ? databasesData.databases
+      : (Array.isArray(databasesData) ? databasesData : []))
+      .map((item: any) => (typeof item === 'string' ? item : item?.name))
+      .filter(Boolean)
+      .slice(0, 10);
+
+    const metrics = await Promise.all(databaseNames.map(async (name: string) => {
+      let tableCount = 0;
+      let procedureCount = 0;
+      let size: any = null;
+
+      try {
+        const tablesResponse = await databaseService.getTables(connectionId, name);
+        const tablesData = unwrapResponse(tablesResponse);
+        const tables = Array.isArray(tablesData?.tables) ? tablesData.tables : (Array.isArray(tablesData) ? tablesData : []);
+        tableCount = tables.length;
+      } catch (error) {
+        console.warn(`获取 ${name} 表列表失败:`, error);
       }
-    ];
-    
-    // 模拟资源使用
-    resources.value = {
-      cpu: Math.floor(Math.random() * 40) + 20,
-      memory: Math.floor(Math.random() * 30) + 40,
-      disk: Math.floor(Math.random() * 50) + 10,
-      network: Math.floor(Math.random() * 20) + 5
-    };
-    
-    // 更新图表
+
+      try {
+        const statsResponse = await databaseService.getDatabaseStats(connectionId, name);
+        const statsData = unwrapResponse(statsResponse);
+        const stats = statsData?.stats ?? statsData;
+        if (stats && typeof stats === 'object') {
+          size = stats.size ?? null;
+          if (stats.tableCount !== undefined) tableCount = Number(stats.tableCount) || tableCount;
+        }
+      } catch (error) {
+        console.warn(`获取 ${name} 统计信息失败:`, error);
+      }
+
+      try {
+        const proceduresResponse = await databaseService.getProcedures(connectionId, name);
+        const proceduresData = unwrapResponse(proceduresResponse);
+        const procedures = Array.isArray(proceduresData?.procedures)
+          ? proceduresData.procedures
+          : (Array.isArray(proceduresData) ? proceduresData : []);
+        procedureCount = procedures.length;
+      } catch (error) {
+        console.warn(`获取 ${name} 存储过程失败:`, error);
+      }
+
+      return { name, tableCount, procedureCount, size };
+    }));
+
+    dbMetrics.value = metrics;
     updateCharts();
-    
   } catch (error) {
     console.error('加载监控数据失败:', error);
+    dbMetrics.value = [];
+    updateCharts();
   } finally {
     isRefreshing.value = false;
   }
@@ -379,39 +403,43 @@ function updateCharts() {
   });
 }
 
+let resizeHandler: (() => void) | null = null;
+
 function initCharts() {
   if (performanceChart.value && !performanceChartInstance.value) {
     performanceChartInstance.value = echarts.init(performanceChart.value);
   }
-  
+
   if (connectionsChart.value && !connectionsChartInstance.value) {
     connectionsChartInstance.value = echarts.init(connectionsChart.value);
   }
-  
-  // 监听窗口大小变化，自适应图表大小
-  window.addEventListener('resize', () => {
-    performanceChartInstance.value?.resize();
-    connectionsChartInstance.value?.resize();
-  });
+
+  // 只注册一次，卸载时通过 onUnmounted 移除，避免重复挂载累积监听器
+  if (!resizeHandler) {
+    resizeHandler = () => {
+      performanceChartInstance.value?.resize();
+      connectionsChartInstance.value?.resize();
+    };
+    window.addEventListener('resize', resizeHandler);
+  }
 }
 
 function updatePerformanceChart() {
   if (!performanceChartInstance.value) return;
-  
-  // 生成模拟数据
-  const hours = 24;
-  const data = [];
-  const categories = [];
-  
-  for (let i = 0; i < hours; i++) {
-    categories.push(t('monitor.hourLabel', { n: i }));
-    data.push(Math.floor(Math.random() * 50) + 10);
-  }
-  
+
+  const categories = dbMetrics.value.map((metric) => metric.name);
+  const data = dbMetrics.value.map((metric) => metric.tableCount);
   const ct = chartTheme();
+  const hasData = categories.length > 0;
   const option: echarts.EChartsOption = {
     // 图表是 canvas 绘制，不吃 CSS 变量：文字/轴线/网格色必须显式注入，否则暗色下几乎不可见
     textStyle: ct.textStyle,
+    graphic: hasData ? undefined : [{
+      type: 'text',
+      left: 'center',
+      top: 'middle',
+      style: { text: t('monitor.chartNoData'), fill: ct.axisLabel.color }
+    }],
     tooltip: {
       trigger: 'axis',
       backgroundColor: ct.tooltip.backgroundColor,
@@ -419,7 +447,7 @@ function updatePerformanceChart() {
       textStyle: ct.tooltip.textStyle,
       formatter: (params: any) => {
         const p = params[0];
-        return p.name + '<br/>' + t('monitor.seriesResponseTime') + ': ' + p.value + 'ms';
+        return p.name + '<br/>' + t('monitor.tableCountTooltip', { n: p.value });
       }
     },
     grid: {
@@ -437,17 +465,17 @@ function updatePerformanceChart() {
     },
     yAxis: {
       type: 'value',
-      name: t('monitor.yAxisResponseTime'),
+      name: t('monitor.tableCount'),
       nameTextStyle: { color: ct.axisLabel.color },
       min: 0,
-      max: 60,
+      max: hasData ? Math.max(5, ...data) * 1.2 : 5,
       axisLabel: ct.axisLabel,
       axisLine: ct.axisLine,
       splitLine: ct.splitLine
     },
     series: [
       {
-        name: t('monitor.seriesResponseTime'),
+        name: t('monitor.tableCount'),
         type: 'line',
         smooth: true,
         data: data,
@@ -467,26 +495,25 @@ function updatePerformanceChart() {
       }
     ]
   };
-  
-  performanceChartInstance.value.setOption(option);
+
+  performanceChartInstance.value.setOption(option, true);
 }
 
 function updateConnectionsChart() {
   if (!connectionsChartInstance.value) return;
-  
-  // 生成模拟数据
-  const hours = 12;
-  const data = [];
-  const categories = [];
-  
-  for (let i = 0; i < hours; i++) {
-    categories.push(t('monitor.hourLabel', { n: i * 2 }));
-    data.push(Math.floor(Math.random() * 50) + 10);
-  }
-  
+
+  const categories = dbMetrics.value.map((metric) => metric.name);
+  const data = dbMetrics.value.map((metric) => metric.procedureCount);
   const ct = chartTheme();
+  const hasData = categories.length > 0;
   const option: echarts.EChartsOption = {
     textStyle: ct.textStyle,
+    graphic: hasData ? undefined : [{
+      type: 'text',
+      left: 'center',
+      top: 'middle',
+      style: { text: t('monitor.chartNoData'), fill: ct.axisLabel.color }
+    }],
     tooltip: {
       trigger: 'axis',
       backgroundColor: ct.tooltip.backgroundColor,
@@ -494,7 +521,7 @@ function updateConnectionsChart() {
       textStyle: ct.tooltip.textStyle,
       formatter: (params: any) => {
         const p = params[0];
-        return p.name + '<br/>' + t('monitor.seriesConnectionCount') + ': ' + p.value;
+        return p.name + '<br/>' + t('monitor.procedureCountTooltip', { n: p.value });
       }
     },
     grid: {
@@ -511,17 +538,17 @@ function updateConnectionsChart() {
     },
     yAxis: {
       type: 'value',
-      name: t('monitor.yAxisConnectionCount'),
+      name: t('monitor.procedureCount'),
       nameTextStyle: { color: ct.axisLabel.color },
       min: 0,
-      max: 60,
+      max: hasData ? Math.max(5, ...data) * 1.2 : 5,
       axisLabel: ct.axisLabel,
       axisLine: ct.axisLine,
       splitLine: ct.splitLine
     },
     series: [
       {
-        name: t('monitor.seriesConnectionCount'),
+        name: t('monitor.procedureCount'),
         type: 'bar',
         data: data,
         itemStyle: {
@@ -535,8 +562,8 @@ function updateConnectionsChart() {
       }
     ]
   };
-  
-  connectionsChartInstance.value.setOption(option);
+
+  connectionsChartInstance.value.setOption(option, true);
 }
 
 function clearSlowQueries() {
@@ -613,6 +640,10 @@ onMounted(() => {
 
 onUnmounted(() => {
   stopAutoRefresh();
+  if (resizeHandler) {
+    window.removeEventListener('resize', resizeHandler);
+    resizeHandler = null;
+  }
   offTheme?.();
 });
 </script>
@@ -1020,6 +1051,17 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 1.5rem;
+}
+
+.resources-empty {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 1.5rem;
+  border: 1px dashed var(--db-border-gray);
+  border-radius: 8px;
+  color: var(--db-darker-color);
+  font-size: 0.875rem;
 }
 
 .resource-item {

@@ -322,20 +322,24 @@
           </div>
           <div class="modal-body">
             <p>{{ $t('dbTools.restoreSelectFile') }}</p>
+            <div class="alert alert-warning small py-2">
+              {{ $t('dbTools.restoreClientNotice') }}
+              {{ $t('dbTools.restoreClientLimit') }}
+            </div>
             <div class="mb-3">
-              <input type="file" class="form-control" @change="handleFileChange" accept=".sql,.bak">
+              <input type="file" class="form-control" @change="handleFileSelect" accept=".sql,text/sql,text/plain">
             </div>
             <div v-if="selectedFile" class="alert alert-info">
               {{ $t('dbTools.selectedFile') }}{{ selectedFile.name }}
             </div>
             <div class="mb-3 form-check">
-              <input type="checkbox" class="form-check-input" v-model="restoreOptions.dropExisting" id="dropExisting">
+              <input type="checkbox" class="form-check-input" v-model="restoreOptions.dropExisting" id="dropExisting" disabled>
               <label class="form-check-label" for="dropExisting">{{ $t('dbTools.dropExistingTable') }}</label>
             </div>
           </div>
           <div class="modal-footer">
             <button type="button" class="btn btn-secondary" @click="closeRestoreModal">{{ $t('common.cancel') }}</button>
-            <button type="button" class="btn btn-primary" @click="performRestore" :disabled="!selectedFile">
+            <button type="button" class="btn btn-primary" @click="performRestore" :disabled="!selectedFile || restoring">
               <span v-if="restoring" class="spinner-border spinner-border-sm me-2"></span>
               {{ $t('dbTools.restoreBtn') }}
             </button>
@@ -344,6 +348,123 @@
       </div>
     </div>
 
+    <!-- SQL 文件导入（结构/脚本）模态框 -->
+    <div class="modal fade" :class="{ show: importModalVisible }" :style="{ display: importModalVisible ? 'block' : 'none', zIndex: 1055 }">
+      <div class="modal-dialog">
+        <div class="modal-content">
+          <div class="modal-header">
+            <h5 class="modal-title">{{ $t('dbTools.importSqlFileTitle') }}</h5>
+            <button type="button" class="btn-close" @click="closeImportModal"></button>
+          </div>
+          <div class="modal-body">
+            <p class="small text-muted mb-2">
+              {{ $t('dbTools.importSqlFileHint') }}
+              {{ $t('dbTools.importSqlFileLimit') }}
+            </p>
+            <div class="mb-3">
+              <input type="file" class="form-control" @change="handleImportFileSelect" accept=".sql,text/sql,text/plain">
+            </div>
+            <div v-if="importFile" class="alert alert-info small py-2">{{ $t('dbTools.selectedFile') }} {{ importFile.name }}</div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" @click="closeImportModal">{{ $t('common.cancel') }}</button>
+            <button type="button" class="btn btn-primary" @click="performImport" :disabled="!importFile || importing">
+              <span v-if="importing" class="spinner-border spinner-border-sm me-2"></span>
+              {{ $t('dbTools.importAndExecute') }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 创建用户模态框（DCL，需二次确认） -->
+    <div class="modal fade" :class="{ show: createUserModalVisible }" :style="{ display: createUserModalVisible ? 'block' : 'none', zIndex: 1055 }">
+      <div class="modal-dialog">
+        <div class="modal-content">
+          <div class="modal-header">
+            <h5 class="modal-title">{{ $t('dbTools.createUser') }}</h5>
+            <button type="button" class="btn-close" @click="closeCreateUserModal"></button>
+          </div>
+          <div class="modal-body">
+            <p class="small text-muted mb-2">{{ $t('dbTools.createUserHint') }}</p>
+            <div class="mb-3">
+              <label class="form-label" for="newUserName">{{ $t('dbTools.usernameLabel') }}</label>
+              <input id="newUserName" type="text" class="form-control" v-model="createUserForm.username" :placeholder="$t('dbTools.usernameLabel')">
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="newUserPassword">{{ $t('dbTools.passwordLabel') }}</label>
+              <input id="newUserPassword" type="password" class="form-control" v-model="createUserForm.password" :placeholder="$t('dbTools.passwordLabel')">
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="newUserHost">{{ $t('dbTools.hostMySQLHint') }}</label>
+              <input id="newUserHost" type="text" class="form-control" v-model="createUserForm.host" placeholder="%">
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="newUserRole">{{ $t('dbTools.roleOptional') }}</label>
+              <input id="newUserRole" type="text" class="form-control" v-model="createUserForm.role" :placeholder="$t('dbTools.rolePlaceholder')">
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" @click="closeCreateUserModal">{{ $t('common.cancel') }}</button>
+            <button type="button" class="btn btn-primary" @click="performCreateUser" :disabled="creatingUser">
+              <span v-if="creatingUser" class="spinner-border spinner-border-sm me-2"></span>
+              {{ $t('dbTools.createWithConfirm') }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 定时备份（服务端调度）模态框 -->
+    <div class="modal fade" :class="{ show: scheduleModalVisible }" :style="{ display: scheduleModalVisible ? 'block' : 'none', zIndex: 1055 }">
+      <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+          <div class="modal-header">
+            <h5 class="modal-title">{{ $t('dbTools.scheduledBackupServerTitle') }}</h5>
+            <button type="button" class="btn-close" @click="closeScheduleModal"></button>
+          </div>
+          <div class="modal-body">
+            <p class="small text-muted mb-3">
+              {{ $t('dbTools.scheduleHint') }}
+            </p>
+            <div class="row g-2 align-items-end mb-3">
+              <div class="col-auto">
+                <label class="form-label" for="backupInterval">{{ $t('dbTools.intervalMinutes') }}</label>
+                <input id="backupInterval" type="number" min="1" step="1" class="form-control" v-model.number="scheduleForm.intervalMinutes">
+              </div>
+              <div class="col-auto">
+                <div class="form-check form-switch mb-2">
+                  <input class="form-check-input" type="checkbox" v-model="scheduleForm.enabled" id="backupScheduleEnabled">
+                  <label class="form-check-label" for="backupScheduleEnabled">{{ $t('common.enabled') }}</label>
+                </div>
+              </div>
+              <div class="col-auto">
+                <button type="button" class="btn btn-primary" @click="saveSchedule">{{ $t('dbTools.saveCurrentSchedule') }}</button>
+              </div>
+            </div>
+            <table class="table table-sm" v-if="backupSchedules.length">
+              <thead>
+                <tr><th>{{ $t('dbTools.scheduleConnectionDatabase') }}</th><th>{{ $t('dbTools.scheduleInterval') }}</th><th>{{ $t('common.status') }}</th><th>{{ $t('dbTools.scheduleLastRun') }}</th><th>{{ $t('common.operation') }}</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="s in backupSchedules" :key="s.id">
+                  <td><code>{{ s.connectionId }}</code> / {{ s.databaseName }}</td>
+                  <td>{{ $t('dbTools.minutes', { n: s.intervalMinutes }) }}</td>
+                  <td>{{ s.enabled ? $t('dbTools.scheduleEnabled') : $t('dbTools.scheduleDisabled') }}</td>
+                  <td>{{ s.lastRunAt ? new Date(s.lastRunAt).toLocaleString() : '—' }}</td>
+                  <td class="text-nowrap">
+                    <button class="btn btn-sm btn-outline-secondary" @click="runScheduleNow(s)">{{ $t('dbTools.runNow') }}</button>
+                    <button class="btn btn-sm btn-outline-secondary" @click="toggleSchedule(s)">{{ s.enabled ? $t('dbTools.disable') : $t('dbTools.enable') }}</button>
+                    <button class="btn btn-sm btn-outline-danger" @click="removeSchedule(s)">{{ $t('common.delete') }}</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-else class="text-muted small">{{ $t('dbTools.noSchedule') }}</div>
+          </div>
+        </div>
+      </div>
+    </div>
 
   </div>
 </template>
@@ -352,8 +473,10 @@
 import { ref, computed, watch, onMounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { DatabaseService, ConnectionService } from '@/service/database';
+import { isDocumentDb } from '@/typings/database-types';
 import { modal } from '@/utils/modal';
 import { toast } from '@/utils/toast';
+import { saveTextFile } from '@/utils/download';
 
 const { t } = useI18n();
 
@@ -419,9 +542,10 @@ watch(() => syncConfig.value.source.tableName, (newTableName) => {
   }
 });
 
-// 组件挂载时初始化同步数据
+// 组件挂载时初始化同步数据，并读取服务端备份计划
 onMounted(() => {
   initSyncData();
+  void loadServerSchedules();
 });
 
 // 监听连接ID变化，加载数据库列表
@@ -466,6 +590,35 @@ const executionResults = ref<ExecutionResult[]>([]);
 const restoreOptions = ref({
   dropExisting: false
 });
+
+// SQL 文件导入（结构/脚本）状态
+const importModalVisible = ref(false);
+const importFile = ref<File | null>(null);
+const importing = ref(false);
+
+// 创建用户表单状态
+const createUserModalVisible = ref(false);
+const creatingUser = ref(false);
+const createUserForm = ref({
+  username: '',
+  password: '',
+  host: '%',
+  role: ''
+});
+
+// 定时备份（服务端调度）状态
+const scheduleModalVisible = ref(false);
+const scheduleForm = ref({ intervalMinutes: 60, enabled: false });
+interface BackupSchedule {
+  id: string;
+  connectionId: string;
+  databaseName: string;
+  intervalMinutes: number;
+  enabled: boolean;
+  createdAt: number;
+  lastRunAt?: number;
+}
+const backupSchedules = ref<BackupSchedule[]>([]);
 
 // 验证同步表单
 const isSyncFormValid = computed(() => {
@@ -596,17 +749,170 @@ async function backupDatabase() {
   }
 }
 
-// 用户管理
+// 用户管理（只读）
+/** 统一方言名，兼容 postgres / postgresql / mssql / sqlserver 等写法 */
+function getDialect(): string {
+  const raw = String(props.connection?.type || '').toLowerCase();
+  if (['mysql', 'mariadb', 'aurora-mysql', 'auroramysql'].includes(raw)) return 'mysql';
+  if (['postgres', 'postgresql', 'pg', 'aurora-postgresql', 'aurorapostgresql'].includes(raw)) return 'postgresql';
+  if (['mssql', 'sqlserver', 'sql-server'].includes(raw)) return 'mssql';
+  if (raw === 'oracle') return 'oracle';
+  return raw;
+}
+
+function mysqlIdent(name: string): string {
+  return '`' + String(name).replace(/`/g, '``') + '`';
+}
+
+function quoteIdent(name: string): string {
+  return '"' + String(name).replace(/"/g, '""') + '"';
+}
+
+function sqlLiteral(value: string): string {
+  return "'" + String(value).replace(/'/g, "''") + "'";
+}
+
+function userListSql(type: string): string | null {
+  switch (type) {
+    case 'mysql': return 'SELECT user, host FROM mysql.user';
+    case 'postgresql': return 'SELECT rolname, rolsuper FROM pg_roles';
+    case 'mssql': return 'SELECT name, type_desc FROM sys.database_principals';
+    case 'oracle': return 'SELECT username, account_status FROM all_users';
+    default: return null;
+  }
+}
+
 function showUsersList() {
-  addExecutionResult(t('dbTools.userList'), 'info', { message: t('dbTools.featureInDev', { feature: t('dbTools.userList') }) });
+  const operation = t('dbTools.userList');
+  const sql = userListSql(getDialect());
+  if (!sql) {
+    const message = t('dbTools.unsupportedDialect', { operation, type: props.connection?.type || t('common.unknown') });
+    modal.warning(message);
+    addExecutionResult(operation, 'error', { message });
+    return;
+  }
+  runSqlTool(operation, sql);
+}
+
+/** 创建用户：按方言生成 DCL 语句；role/host 为可选参数 */
+function createUserStatements(type: string, username: string, password: string, host: string, role: string): string[] | null {
+  switch (type) {
+    case 'mysql': {
+      const user = `${mysqlIdent(username)}@${sqlLiteral(host || '%')}`;
+      const statements = [`CREATE USER ${user} IDENTIFIED BY ${sqlLiteral(password)}`];
+      if (role) statements.push(`GRANT ${mysqlIdent(role)} TO ${user}`);
+      return statements;
+    }
+    case 'postgresql': {
+      const user = quoteIdent(username);
+      const statements = [`CREATE USER ${user} WITH PASSWORD ${sqlLiteral(password)}`];
+      if (role) statements.push(`GRANT ${quoteIdent(role)} TO ${user}`);
+      return statements;
+    }
+    case 'mssql': {
+      const user = quoteIdent(username);
+      const statements = [`CREATE LOGIN ${user} WITH PASSWORD = ${sqlLiteral(password)}`];
+      if (role) statements.push(`ALTER SERVER ROLE ${quoteIdent(role)} ADD MEMBER ${user}`);
+      return statements;
+    }
+    case 'oracle': {
+      const user = quoteIdent(username);
+      const statements = [`CREATE USER ${user} IDENTIFIED BY ${quoteIdent(password)}`];
+      if (role) statements.push(`GRANT ${quoteIdent(role)} TO ${user}`);
+      return statements;
+    }
+    default:
+      return null;
+  }
 }
 
 function showCreateUserModal() {
-  addExecutionResult(t('dbTools.createUser'), 'info', { message: t('dbTools.featureInDev', { feature: t('dbTools.createUser') }) });
+  createUserForm.value = { username: '', password: '', host: '%', role: '' };
+  createUserModalVisible.value = true;
+}
+
+function closeCreateUserModal() {
+  createUserModalVisible.value = false;
+}
+
+async function performCreateUser() {
+  const operation = t('dbTools.createUser');
+  const { username, password, host, role } = createUserForm.value;
+  if (!username.trim() || !password) {
+    modal.warning(t('dbTools.fillUsernamePassword'));
+    return;
+  }
+  const statements = createUserStatements(getDialect(), username.trim(), password, host.trim() || '%', role.trim());
+  if (!statements) {
+    const message = t('dbTools.unsupportedDialect', { operation, type: props.connection?.type || t('common.unknown') });
+    modal.warning(message);
+    addExecutionResult(operation, 'error', { message });
+    return;
+  }
+  if (!props.connection?.id) {
+    modal.warning(t('dbTools.selectConnectionFirst'));
+    return;
+  }
+  // DCL 二次确认，避免误创建账号/授权
+  const confirmed = await modal.confirm(
+    t('dbTools.confirmCreateUser', { sql: statements.join(';\n') }),
+    { title: t('dbTools.confirmCreateUserTitle') }
+  );
+  if (!confirmed) return;
+
+  creatingUser.value = true;
+  try {
+    let success = 0;
+    let failed = 0;
+    for (const sql of statements) {
+      try {
+        const res = await databaseService.executeQuery(props.connection.id, sql, props.database);
+        if (res?.ret === 0) {
+          success++;
+          addExecutionResult(operation, 'success', toDisplayData(sql, res.data));
+        } else {
+          failed++;
+          addExecutionResult(operation, 'error', { sql, ...formatError(res) });
+        }
+      } catch (error: any) {
+        failed++;
+        addExecutionResult(operation, 'error', { sql, ...formatError(error) });
+      }
+    }
+    addExecutionResult(operation, failed > 0 ? 'error' : 'success', {
+      message: t('dbTools.createUserResult', { success, failed }),
+      statements
+    });
+    if (failed === 0) {
+      closeCreateUserModal();
+      toast.success(t('dbTools.userCreated'));
+    }
+  } finally {
+    creatingUser.value = false;
+  }
+}
+
+function privilegesSql(type: string): string | null {
+  switch (type) {
+    case 'mysql': return 'SHOW GRANTS FOR CURRENT_USER()';
+    case 'postgresql': return 'SELECT * FROM information_schema.role_table_grants WHERE grantee = current_user LIMIT 100';
+    case 'mssql': return "SELECT * FROM fn_my_permissions(NULL,'DATABASE')";
+    case 'oracle': return 'SELECT * FROM session_privs';
+    default: return null;
+  }
 }
 
 function showPermissionsModal() {
-  addExecutionResult(t('dbTools.permissionMgmt'), 'info', { message: t('dbTools.featureInDev', { feature: t('dbTools.permissionMgmt') }) });
+  const operation = t('dbTools.permissionMgmt');
+  const sql = privilegesSql(getDialect());
+  if (!sql) {
+    const message = t('dbTools.unsupportedDialect', { operation, type: props.connection?.type || t('common.unknown') });
+    modal.warning(message);
+    addExecutionResult(operation, 'error', { message });
+    return;
+  }
+  // 只读查看当前连接权限，不提供 grant/revoke
+  runSqlTool(operation, sql);
 }
 
 // 性能监控
@@ -643,16 +949,32 @@ async function runSqlTool(operation: string, sql: string) {
   }
 }
 
+/** 进程列表 / 慢日志 / SHOW STATUS 等是 MySQL 专有语句，其他方言给出明确提示。 */
+function isMySqlConnection(): boolean {
+  const type = String(props.connection?.type || '').toLowerCase();
+  return ['mysql', 'mariadb', 'aurora-mysql', 'auroramysql'].includes(type);
+}
+
+function runMySqlTool(operation: string, sql: string) {
+  if (!isMySqlConnection()) {
+    const message = t('dbTools.mysqlOnly', { operation, type: props.connection?.type || t('common.unknown') });
+    modal.warning(message);
+    addExecutionResult(operation, 'error', { message });
+    return;
+  }
+  runSqlTool(operation, sql);
+}
+
 function showProcessList() {
-  runSqlTool(t('dbTools.processList'), 'SHOW PROCESSLIST');
+  runMySqlTool(t('dbTools.processList'), 'SHOW PROCESSLIST');
 }
 
 function showSlowQueries() {
-  runSqlTool(t('dbTools.slowQueries'), 'SELECT * FROM mysql.slow_log ORDER BY start_time DESC LIMIT 10');
+  runMySqlTool(t('dbTools.slowQueries'), 'SELECT * FROM mysql.slow_log ORDER BY start_time DESC LIMIT 10');
 }
 
 function showConnectionsList() {
-  runSqlTool(t('dbTools.connectionCount'), 'SHOW STATUS LIKE "Threads_connected"');
+  runMySqlTool(t('dbTools.connectionCount'), 'SHOW STATUS LIKE "Threads_connected"');
 }
 
 // 数据库优化
@@ -715,6 +1037,12 @@ async function clearLogs() {
     'FLUSH LOGS'
   ];
 
+  if (!isMySqlConnection()) {
+    const message = t('dbTools.mysqlOnly', { operation, type: props.connection?.type || t('common.unknown') });
+    modal.warning(message);
+    addExecutionResult(operation, 'error', { message });
+    return;
+  }
   // 逐条执行：清理类语句非幂等，必须在工具页内执行并回显结果
   for (const sql of logs) {
     await runSqlTool(`${operation} - ${sql.split(' ')[1]}`, sql);
@@ -722,43 +1050,177 @@ async function clearLogs() {
 }
 
 // 数据迁移
-function showExportModal() {
-  addExecutionResult(t('dbTools.exportStructure'), 'info', { message: t('dbTools.featureInDev', { feature: t('dbTools.exportStructure') }) });
+/** 导出结构：调用后端 exportSchema 后用现有 saveTextFile 落盘 */
+async function showExportModal() {
+  const operation = t('dbTools.exportStructure');
+  if (!props.connection?.id) {
+    modal.warning(t('dbTools.selectConnectionFirst'));
+    return;
+  }
+  try {
+    const res: any = await databaseService.exportSchema(props.connection.id, props.database);
+    if ((res?.ret !== undefined && res.ret !== 0) || res?.success === false) {
+      modal.error(res?.msg || t('dbTools.exportStructureFailed'));
+      addExecutionResult(operation, 'error', formatError(res || { message: t('dbTools.exportStructureFailed') }));
+      return;
+    }
+    // 兼容 { ret, msg, data: { success, schema } } 与 { ret, msg, schema } 两种返回形态
+    const rawSchema = res?.schema ?? res?.data?.schema ?? (typeof res?.data === 'string' ? res.data : undefined);
+    if (typeof rawSchema !== 'string' || !rawSchema.trim()) {
+      const message = t('dbTools.noSchemaText');
+      modal.warning(message);
+      addExecutionResult(operation, 'error', { message, response: res });
+      return;
+    }
+    const schema = rawSchema.trim();
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const filename = `${props.database || 'schema'}-schema-${stamp}.sql`;
+    const saved = await saveTextFile(filename, schema, { SQL: ['sql'] });
+    if (saved.cancelled) {
+      addExecutionResult(operation, 'info', { message: t('dbTools.saveCancelled'), filename });
+      return;
+    }
+    addExecutionResult(operation, 'success', {
+      message: t('dbTools.exportStructureSuccess', { path: saved.path || filename }),
+      filename,
+      path: saved.path,
+      bytes: schema.length
+    });
+    toast.success(t('dbTools.exportStructureSuccessToast'));
+  } catch (error: any) {
+    modal.error(error?.msg || error?.message || t('dbTools.exportStructureFailed'));
+    addExecutionResult(operation, 'error', formatError(error));
+  }
+}
+
+/** 简单的 SQL 拆分：按分号切分并丢掉整行 -- 注释（不处理字符串/存储过程内的分号） */
+function splitSqlStatements(text: string): string[] {
+  return text
+    .split(';')
+    .map((part) => part
+      .split(/\r?\n/)
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n')
+      .trim())
+    .filter((part) => part.length > 0);
 }
 
 function showImportModal() {
-  addExecutionResult(t('dbTools.importStructure'), 'info', { message: t('dbTools.featureInDev', { feature: t('dbTools.importStructure') }) });
+  importFile.value = null;
+  importModalVisible.value = true;
+}
+
+function closeImportModal() {
+  importModalVisible.value = false;
+  importFile.value = null;
+}
+
+function handleImportFileSelect(event: Event) {
+  const target = event.target as HTMLInputElement;
+  importFile.value = target.files?.item(0) ?? null;
+}
+
+async function performImport() {
+  if (!importFile.value) return;
+  const connectionId = props.connection?.id;
+  if (!connectionId) {
+    modal.warning(t('dbTools.selectConnectionFirst'));
+    return;
+  }
+  const operation = t('dbTools.importStructure');
+  importing.value = true;
+  try {
+    const text = await importFile.value.text();
+    const statements = splitSqlStatements(text);
+    if (statements.length === 0) {
+      addExecutionResult(operation, 'info', { message: t('dbTools.noSqlStatements') });
+      return;
+    }
+    let success = 0;
+    let failed = 0;
+    for (const [i, sql] of statements.entries()) {
+      const label = `${operation} [${i + 1}/${statements.length}]`;
+      try {
+        const res = await databaseService.executeQuery(connectionId, sql, props.database);
+        if (res?.ret === 0) {
+          success++;
+          addExecutionResult(label, 'success', toDisplayData(sql, res.data));
+        } else {
+          failed++;
+          addExecutionResult(label, 'error', { sql, ...formatError(res) });
+        }
+      } catch (error: any) {
+        failed++;
+        addExecutionResult(label, 'error', { sql, ...formatError(error) });
+      }
+    }
+    addExecutionResult(operation, failed > 0 ? 'error' : 'success', {
+      message: t('dbTools.ddlBatchHint'),
+      total: statements.length,
+      success,
+      failed
+    });
+    closeImportModal();
+  } catch (error: any) {
+    modal.error(error?.msg || error?.message || t('dbTools.readSqlFileFailed'));
+    addExecutionResult(operation, 'error', formatError(error));
+  } finally {
+    importing.value = false;
+  }
 }
 
 // 健康检查
 async function runHealthCheck() {
   const operation = t('dbTools.healthCheck');
-  const checks = [
-    { name: t('dbTools.healthCheckConnection'), sql: 'SELECT 1 as status' },
-    { name: t('dbTools.healthCheckTableIntegrity'), sql: 'SELECT COUNT(*) as status FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = "BASE TABLE"' },
-    { name: t('dbTools.healthCheckIndexStatus'), sql: 'SELECT COUNT(*) as status FROM information_schema.statistics WHERE table_schema = DATABASE()' },
-    { name: t('dbTools.healthCheckDiskSpace'), sql: 'SELECT SUM(data_length + index_length) as status FROM information_schema.tables WHERE table_schema = DATABASE()' }
-  ];
-
+  const connectionId = props.connection?.id || '';
   const results: any[] = [];
-  for (const check of checks) {
-    try {
-      // 这里应该调用实际的数据库查询
-      results.push({
-        name: check.name,
-        status: 'healthy',
-        message: t('dbTools.healthNormal')
-      });
-    } catch (error: any) {
-      results.push({
-        name: check.name,
-        status: 'error',
-        message: error.message
-      });
-    }
+  if (!connectionId) {
+    modal.warning(t('dbTools.selectConnectionFirst'));
+    return;
   }
 
-  addExecutionResult(operation, 'success', { checks: results });
+  // 连通性：文档型不支持 SELECT 1，改用列库列表触发一次真实连接
+  try {
+    const res = isDocumentDb(props.connection?.type)
+      ? await databaseService.getDatabases(connectionId)
+      : await databaseService.executeQuery(connectionId, 'SELECT 1 as status', props.database);
+    results.push({
+      name: t('dbTools.healthCheckConnection'),
+      status: res.ret === 0 ? 'healthy' : 'error',
+      message: res.ret === 0 ? t('dbTools.healthNormal') : (res.msg || t('dbTools.execFailed'))
+    });
+  } catch (e: any) {
+    results.push({ name: t('dbTools.healthCheckConnection'), status: 'error', message: e?.message || String(e) });
+  }
+
+  // 表/集合可访问性 + 索引数量：走方言 service，避免 MySQL 专有 information_schema
+  try {
+    const res = await databaseService.getTables(connectionId, props.database);
+    const tables = (res?.data || []) as any[];
+    results.push({
+      name: t('dbTools.healthCheckTableIntegrity'),
+      status: res.ret === 0 ? 'healthy' : 'error',
+      message: res.ret === 0 ? t('dbTools.tableCollectionCount', { n: tables.length }) : (res.msg || t('dbTools.execFailed'))
+    });
+    if (res.ret === 0 && tables.length > 0) {
+      try {
+        const info = await databaseService.getTableInfo(connectionId, props.database, tables[0].name);
+        const indexes = (info?.data?.indexes || []) as any[];
+        results.push({
+          name: t('dbTools.healthCheckIndexStatus'),
+          status: info.ret === 0 ? 'healthy' : 'error',
+          message: info.ret === 0 ? t('dbTools.indexCount', { n: indexes.length }) : (info.msg || t('dbTools.execFailed'))
+        });
+      } catch (e: any) {
+        results.push({ name: t('dbTools.healthCheckIndexStatus'), status: 'error', message: e?.message || String(e) });
+      }
+    }
+  } catch (e: any) {
+    results.push({ name: t('dbTools.healthCheckTableIntegrity'), status: 'error', message: e?.message || String(e) });
+  }
+
+  const overall = results.some((r) => r.status === 'error') ? 'error' : 'success';
+  addExecutionResult(operation, overall, { checks: results });
 }
 
 function showStatistics() {
@@ -771,11 +1233,11 @@ function showStatistics() {
     WHERE table_schema = DATABASE()
     ORDER BY (data_length + index_length) DESC
   `;
-  runSqlTool(t('dbTools.dataStatistics'), sql);
+  runMySqlTool(t('dbTools.dataStatistics'), sql);
 }
 
 function showAuditLog() {
-  runSqlTool(t('dbTools.auditLog'), 'SELECT * FROM mysql.general_log ORDER BY event_time DESC LIMIT 100');
+  runMySqlTool(t('dbTools.auditLog'), 'SELECT * FROM mysql.general_log ORDER BY event_time DESC LIMIT 100');
 }
 
 // 恢复功能
@@ -795,26 +1257,59 @@ function handleFileSelect(event: Event) {
   }
 }
 
+/**
+ * 客户端 SQL 文件恢复：读取文件文本后逐条执行（不再把 selectedFile.name 当作服务器路径）。
+ * 限制见模态框说明：按分号朴素拆分，不解析存储过程/触发器中的分号与 DELIMITER，dropExisting 不生效。
+ */
 async function performRestore() {
   if (!selectedFile.value) return;
+  const connectionId = props.connection?.id;
+  if (!connectionId) {
+    modal.warning(t('dbTools.selectConnectionFirst'));
+    return;
+  }
 
   const operation = t('dbTools.restoreDatabase');
+  const file = selectedFile.value;
+  restoring.value = true;
   try {
-    restoring.value = true;
-    const filePath = selectedFile.value.name;
+    const text = await file.text();
+    const statements = splitSqlStatements(text);
+    if (statements.length === 0) {
+      addExecutionResult(operation, 'info', { message: t('dbTools.noSqlStatements') });
+      return;
+    }
 
-    const res = await databaseService.restoreDatabase(
-      props.connection?.id || '',
-      props.database,
-      filePath,
-      { dropExisting: restoreOptions.value.dropExisting }
-    );
+    let success = 0;
+    let failed = 0;
+    for (const [i, sql] of statements.entries()) {
+      const label = `${operation} [${i + 1}/${statements.length}]`;
+      try {
+        const res = await databaseService.executeQuery(connectionId, sql, props.database);
+        if (res?.ret === 0) {
+          success++;
+          addExecutionResult(label, 'success', toDisplayData(sql, res.data));
+        } else {
+          failed++;
+          addExecutionResult(label, 'error', { sql, ...formatError(res) });
+        }
+      } catch (error: any) {
+        failed++;
+        addExecutionResult(label, 'error', { sql, ...formatError(error) });
+      }
+    }
 
-    addExecutionResult(operation, 'success', res);
+    addExecutionResult(operation, failed > 0 ? 'error' : 'success', {
+      message: t('dbTools.restoreClientResult', { success, failed }),
+      file: file.name,
+      total: statements.length,
+      success,
+      failed
+    });
     closeRestoreModal();
   } catch (error: any) {
     console.error('恢复失败:', error);
-    modal.error(error.msg || error.message || t('dbTools.restoreFailed'));
+    modal.error(error?.msg || error?.message || t('dbTools.restoreFailed'));
     addExecutionResult(operation, 'error', formatError(error));
   } finally {
     restoring.value = false;
@@ -987,8 +1482,96 @@ async function performSync() {
   }
 }
 
-function showScheduleModal() {
-  addExecutionResult(t('dbTools.scheduledBackup'), 'info', { message: t('dbTools.featureInDev', { feature: t('dbTools.scheduledBackup') }) });
+// 定时备份：服务端调度，配置持久化在数据目录（仅服务端进程运行期间生效）
+async function loadServerSchedules(): Promise<void> {
+  try {
+    const res = await databaseService.getBackupSchedules();
+    backupSchedules.value = (res?.data?.schedules || []) as BackupSchedule[];
+  } catch (error: any) {
+    toast.error(t('dbTools.loadSchedulesFailed', { msg: error?.msg || error?.message || error }));
+  }
+}
+
+async function showScheduleModal() {
+  await loadServerSchedules();
+  const saved = backupSchedules.value.find(
+    (s) => s.connectionId === props.connection?.id && s.databaseName === props.database
+  );
+  scheduleForm.value = {
+    intervalMinutes: Math.max(1, Math.floor(Number(saved?.intervalMinutes) || 60)),
+    enabled: saved ? !!saved.enabled : true
+  };
+  scheduleModalVisible.value = true;
+}
+
+function closeScheduleModal() {
+  scheduleModalVisible.value = false;
+}
+
+async function saveSchedule() {
+  const connectionId = props.connection?.id || '';
+  if (!connectionId || !props.database) {
+    modal.warning(t('dbTools.selectConnectionFirst'));
+    return;
+  }
+  const minutes = Math.max(1, Math.floor(Number(scheduleForm.value.intervalMinutes) || 60));
+  scheduleForm.value.intervalMinutes = minutes;
+  try {
+    const existing = backupSchedules.value.find(
+      (s) => s.connectionId === connectionId && s.databaseName === props.database
+    );
+    if (existing) {
+      await databaseService.updateBackupSchedule(existing.id, {
+        intervalMinutes: minutes,
+        enabled: scheduleForm.value.enabled
+      });
+    } else {
+      await databaseService.addBackupSchedule(connectionId, props.database, minutes, scheduleForm.value.enabled);
+    }
+    await loadServerSchedules();
+    const status = scheduleForm.value.enabled ? t('dbTools.scheduleEnabled') : t('dbTools.scheduleDisabled');
+    addExecutionResult(t('dbTools.scheduledBackup'), 'info', {
+      message: t('dbTools.scheduleSaved', { n: minutes, status })
+    });
+    closeScheduleModal();
+  } catch (error: any) {
+    modal.error(t('dbTools.saveScheduleFailed', { msg: error?.msg || error?.message || error }));
+  }
+}
+
+async function toggleSchedule(s: BackupSchedule) {
+  try {
+    await databaseService.updateBackupSchedule(s.id, { enabled: !s.enabled });
+    await loadServerSchedules();
+  } catch (error: any) {
+    modal.error(t('dbTools.updateScheduleFailed', { msg: error?.msg || error?.message || error }));
+  }
+}
+
+async function removeSchedule(s: BackupSchedule) {
+  const confirmed = await modal.confirm(t('dbTools.confirmDeleteSchedule', { name: `${s.connectionId}/${s.databaseName}` }));
+  if (!confirmed) return;
+  try {
+    await databaseService.deleteBackupSchedule(s.id);
+    await loadServerSchedules();
+  } catch (error: any) {
+    modal.error(t('dbTools.deleteScheduleFailed', { msg: error?.msg || error?.message || error }));
+  }
+}
+
+async function runScheduleNow(s: BackupSchedule) {
+  const operation = `${t('dbTools.scheduledBackup')} - ${s.databaseName}`;
+  try {
+    const res = await databaseService.runBackupSchedule(s.id);
+    if (res?.ret === 0) {
+      addExecutionResult(operation, 'success', res.data || res);
+      await loadServerSchedules();
+    } else {
+      addExecutionResult(operation, 'error', formatError(res));
+    }
+  } catch (error: any) {
+    addExecutionResult(operation, 'error', formatError(error));
+  }
 }
 </script>
 

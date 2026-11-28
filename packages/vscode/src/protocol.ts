@@ -36,6 +36,8 @@ export type WebviewMessage =
 export type HostMessage =
   | { command: 'connections'; data: any[] }
   | { command: 'saved' }
+  | { command: 'deleted' }
+  | { command: 'apiResponse'; id: number; body: { ret: number; msg: string; data?: any } }
   | { command: 'testResult'; data: { success: boolean; message?: string } }
   | { command: 'databases'; data: any[] }
   | { command: 'tables'; data: any[] }

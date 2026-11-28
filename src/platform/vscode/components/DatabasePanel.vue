@@ -110,9 +110,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { getVSCodeBridge } from '../bridge';
 import { pickTables } from '@/platform/database/utils/table';
+import { toast } from '@/utils/toast';
 
 const vscode = getVSCodeBridge();
 
@@ -136,10 +137,12 @@ const tabs = [
   { id: 'sqleditor', name: 'SQL' }
 ];
 
+let disposeMessageListener: (() => void) | undefined;
+
 onMounted(() => {
   vscode.postMessage({ command: 'ready' });
   vscode.postMessage({ command: 'getConnections' });
-  vscode.onMessage((message: any) => {
+  disposeMessageListener = vscode.onMessage((message: any) => {
     if (message.command === 'connections') {
       connections.value = message.data || [];
     } else if (message.command === 'selectConnection') {
@@ -161,10 +164,12 @@ onMounted(() => {
       views.value = message.data || [];
     } else if (message.command === 'error') {
       loading.value = false;
-      alert('操作失败: ' + message.data);
+      toast.error('操作失败: ' + message.data);
     }
   });
 });
+
+onUnmounted(() => disposeMessageListener?.());
 
 function handleAddConnection() {
   vscode.postMessage({ command: 'openConnectionPanel' });

@@ -2,6 +2,7 @@ import { DataSource } from 'typeorm';
 import * as fs from 'fs';
 import * as path from 'path';
 import { execSync } from 'child_process';
+import * as crypto from 'crypto';
 import { BaseDatabaseService } from './base.service';
 import { buildColumnType, formatDefaultLiteral, escapeSqlString } from './sql-type.helper';
 import {
@@ -364,7 +365,7 @@ export class OracleService extends BaseDatabaseService {
       SELECT 
         object_name as "name",
         NULL as "comment",
-        'PROCEDURE' as "type",
+        object_type as "type",
         NULL as "returnvalue",
         'PL/SQL' as "language"
       FROM all_objects 
@@ -400,57 +401,36 @@ export class OracleService extends BaseDatabaseService {
 
   /**
    * 创建Oracle数据库
+   *
+   * 这里与本工具的 getDatabases() 语义保持一致：Oracle 的“数据库”就是 schema/user。
+   * 直接在已连接的 PDB 上执行 CREATE DATABASE 会报 ORA-01501/ORA-01100，
+   * 因此改为创建用户并授予基本对象权限。
    */
   async createDatabase(dataSource: DataSource, databaseName: string, options?: any): Promise<void> {
-    // Oracle数据库创建比较复杂，通常需要DBA权限
-    // 这里提供基本的创建语法
-    let sql = `CREATE DATABASE ${this.quoteIdentifier(databaseName)}`;
-    
-    if (options) {
-      const clauses = [];
-      
-      if (options.user) {
-        clauses.push(`USER ${options.user}`);
-      }
-      
-      if (options.password) {
-        clauses.push(`IDENTIFIED BY ${options.password}`);
-      }
-      
-      if (options.defaultTablespace) {
-        clauses.push(`DEFAULT TABLESPACE ${options.defaultTablespace}`);
-      }
-      
-      if (options.tempTablespace) {
-        clauses.push(`TEMPORARY TABLESPACE ${options.tempTablespace}`);
-      }
-      
-      if (options.datafile) {
-        clauses.push(`DATAFILE '${options.datafile}'`);
-      }
-      
-      if (options.size) {
-        clauses.push(`SIZE ${options.size}`);
-      }
-      
-      if (options.autoExtend) {
-        clauses.push(`AUTOEXTEND ON`);
-      }
-      
-      if (clauses.length > 0) {
-        sql += ' ' + clauses.join(' ');
-      }
+    const quotedName = this.quoteIdentifier(String(databaseName).replace(/"/g, '""'));
+    const password = options?.password
+      ? `'${escapeSqlString(String(options.password))}'`
+      : `"Fdb2${crypto.randomBytes(12).toString('hex')}"`;
+    const clauses = [`IDENTIFIED BY ${password}`];
+
+    if (options?.defaultTablespace) {
+      clauses.push(`DEFAULT TABLESPACE ${this.quoteIdentifier(String(options.defaultTablespace).replace(/"/g, '""'))}`);
     }
-    
-    await this.dbQuery(dataSource, sql);
+    if (options?.tempTablespace) {
+      clauses.push(`TEMPORARY TABLESPACE ${this.quoteIdentifier(String(options.tempTablespace).replace(/"/g, '""'))}`);
+    }
+
+    await this.dbQuery(dataSource, `CREATE USER ${quotedName} ${clauses.join(' ')}`);
+    await this.dbQuery(dataSource, `GRANT CONNECT, RESOURCE TO ${quotedName}`);
+    await this.dbQuery(dataSource, `GRANT UNLIMITED TABLESPACE TO ${quotedName}`);
   }
 
   /**
-   * 删除Oracle数据库
+   * 删除Oracle数据库（schema/user）
    */
   async dropDatabase(dataSource: DataSource, databaseName: string): Promise<void> {
-    const sql = `DROP DATABASE ${this.quoteIdentifier(databaseName)}`;
-    await this.dbQuery(dataSource, sql);
+    const quotedName = this.quoteIdentifier(String(databaseName).replace(/"/g, '""'));
+    await this.dbQuery(dataSource, `DROP USER ${quotedName} CASCADE`);
   }
 
   /**

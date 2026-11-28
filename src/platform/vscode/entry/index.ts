@@ -14,6 +14,10 @@ import { installClipboardPolyfill } from '../clipboard';
 import toastPlugin from '@/components/toast/index';
 import modalPlugin from '@/components/modal/index';
 import i18n from '@/i18n';
+// 复用的桌面端 DataEditor / TableEditor / Modal 使用 Bootstrap 类名，
+// 独立面板同样需要加载样式（与 explorer 入口共用同一份 CSS，不会重复打包）。
+import 'bootstrap/dist/css/bootstrap.css';
+import 'bootstrap-icons/font/bootstrap-icons.css';
 import '../style.css';
 
 // 必须在挂载前注入，避免首帧闪烁

@@ -8,7 +8,29 @@
         </option>
       </select>
       <button class="btn btn-primary" @click="executeQuery">执行 (Ctrl+Enter)</button>
+      <button class="btn btn-secondary" @click="formatSQL">{{ $t('common.format') }}</button>
+      <button class="btn btn-secondary" @click="showHistory = !showHistory">{{ $t('vscodeQuery.historyCount', { n: history.length }) }}</button>
       <button class="btn btn-secondary" @click="clearQuery">清空</button>
+      <select v-model="exportFormat" class="export-format" :aria-label="$t('vscodeQuery.exportFormatLabel')" :disabled="!results">
+        <option value="csv">CSV</option>
+        <option value="json">JSON</option>
+      </select>
+      <button class="btn btn-secondary" :disabled="!results" @click="exportResult">{{ $t('vscodeQuery.exportResult') }}</button>
+    </div>
+
+    <div v-if="showHistory" class="history-panel">
+      <div class="history-head">
+        <strong>{{ $t('vscodeQuery.queryHistory') }}</strong>
+        <button class="btn btn-secondary btn-sm" :disabled="history.length === 0" @click="clearHistory">{{ $t('vscodeQuery.clearHistory') }}</button>
+      </div>
+      <div v-if="history.length === 0" class="history-empty">{{ $t('vscodeQuery.noHistory') }}</div>
+      <div v-for="item in history" :key="item.id" class="history-item">
+        <button class="history-sql" @click="loadFromHistory(item)">
+          <span class="history-time">{{ formatTime(item.time) }}</span>
+          <code>{{ truncateSql(item.sql) }}</code>
+        </button>
+        <button class="btn btn-secondary btn-sm" @click="removeHistory(item.id)">{{ $t('common.delete') }}</button>
+      </div>
     </div>
 
     <div class="query-editor">
@@ -62,10 +84,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { getVSCodeBridge } from '../bridge';
+import { toast } from '@/utils/toast';
+import { modal } from '@/utils/modal';
+import { exportDataToCSV, exportDataToJSON, formatFileName } from '@/platform/database/utils/export';
 
 const vscode = getVSCodeBridge();
+const { t } = useI18n();
 
 const connections = ref<any[]>([]);
 const selectedConnectionId = ref('');
@@ -74,12 +101,49 @@ const results = ref<any>(null);
 const loading = ref(false);
 const queryTextarea = ref<HTMLTextAreaElement | null>(null);
 
+interface QueryHistoryItem {
+  id: number;
+  time: number;
+  connectionId: string;
+  connectionName: string;
+  sql: string;
+}
+const history = ref<QueryHistoryItem[]>([]);
+const showHistory = ref(false);
+const exportFormat = ref<'csv' | 'json'>('csv');
+
 const selectedConnection = computed(() => connections.value.find((c) => c.id === selectedConnectionId.value));
+
+function loadHistory() {
+  const saved = vscode.getState()?.queryHistory;
+  if (Array.isArray(saved)) history.value = saved;
+}
+
+function saveHistory() {
+  // webview state 由宿主持久化：面板隐藏/重载后历史仍在，且无需额外的宿主协议
+  vscode.setState({ ...(vscode.getState() || {}), queryHistory: history.value });
+}
+
+function pushHistory(sql: string) {
+  history.value.unshift({
+    id: Date.now() + Math.floor(Math.random() * 1000),
+    time: Date.now(),
+    connectionId: selectedConnectionId.value,
+    connectionName: selectedConnection.value?.name || '',
+    sql
+  });
+  // 只保留最近 50 条，避免 webview state 无限增长
+  history.value = history.value.slice(0, 50);
+  saveHistory();
+}
+
+let disposeMessageListener: (() => void) | undefined;
 
 onMounted(() => {
   vscode.postMessage({ command: 'ready' });
   vscode.postMessage({ command: 'getConnections' });
-  vscode.onMessage((message: any) => {
+  loadHistory();
+  disposeMessageListener = vscode.onMessage((message: any) => {
     if (message.command === 'connections') {
       connections.value = message.data || [];
     } else if (message.command === 'selectConnection') {
@@ -89,13 +153,16 @@ onMounted(() => {
       loading.value = false;
     } else if (message.command === 'error') {
       loading.value = false;
-      alert('查询错误: ' + message.data);
+      toast.error(t('vscodeQuery.queryError', { msg: message.data }));
     }
   });
 });
 
+onUnmounted(() => disposeMessageListener?.());
+
 function onConnectionChange() {
-  /* 仅更新选中态 */
+  // 切换连接后旧结果不再可信，清空以免误读
+  results.value = null;
 }
 
 function handleKeydown(e: KeyboardEvent) {
@@ -117,19 +184,84 @@ function handleKeydown(e: KeyboardEvent) {
 
 function executeQuery() {
   if (!selectedConnectionId.value) {
-    alert('请先选择数据库连接');
+    toast.warning(t('dbTools.selectConnectionFirst'));
     return;
   }
   if (!queryText.value.trim()) {
-    alert('请输入 SQL 语句');
+    toast.warning(t('explorer.sqlCannotBeEmpty'));
     return;
   }
+  pushHistory(queryText.value.trim());
   loading.value = true;
   vscode.postMessage({
     command: 'executeQuery',
     // 后端路由只认 id（宿主也会做 connectionId -> id 归一化，这里保持契约一致）
     data: { id: selectedConnectionId.value, sql: queryText.value }
   });
+}
+
+/** 轻量格式化：关键字大写 + 主要子句换行。不引入 SQL parser，避免改变语句语义。 */
+function formatSQL() {
+  const keywords = ['SELECT', 'FROM', 'WHERE', 'GROUP BY', 'ORDER BY', 'HAVING', 'LIMIT', 'OFFSET', 'INSERT INTO', 'VALUES', 'UPDATE', 'SET', 'DELETE FROM', 'JOIN', 'LEFT JOIN', 'RIGHT JOIN', 'INNER JOIN', 'ON', 'AND', 'OR'];
+  let sql = queryText.value.trim();
+  if (!sql) return;
+  for (const kw of keywords) {
+    sql = sql.replace(new RegExp(`\\b${kw}\\b`, 'gi'), kw);
+  }
+  // 长短语在前，避免 JOIN 先把 LEFT JOIN 拆开
+  for (const kw of ['GROUP BY', 'ORDER BY', 'LEFT JOIN', 'RIGHT JOIN', 'INNER JOIN', 'FROM', 'WHERE', 'HAVING', 'LIMIT', 'OFFSET', 'JOIN']) {
+    sql = sql.replace(new RegExp(`\\s+${kw}\\b`, 'g'), `\n${kw}`);
+  }
+  queryText.value = sql;
+}
+
+function exportResult() {
+  if (!results.value?.columns?.length) {
+    toast.warning(t('vscodeQuery.noExportResult'));
+    return;
+  }
+  const data = results.value.rows.map((row: any[]) => {
+    const obj: Record<string, any> = {};
+    results.value.columns.forEach((col: string, i: number) => {
+      obj[col] = row[i];
+    });
+    return obj;
+  });
+  const filename = formatFileName('query_result', exportFormat.value);
+  if (exportFormat.value === 'json') {
+    exportDataToJSON(data, filename);
+  } else {
+    exportDataToCSV(data, {}, filename);
+  }
+}
+
+function loadFromHistory(item: QueryHistoryItem) {
+  queryText.value = item.sql;
+  if (item.connectionId) selectedConnectionId.value = item.connectionId;
+  showHistory.value = false;
+  nextTick(() => queryTextarea.value?.focus());
+}
+
+function removeHistory(id: number) {
+  history.value = history.value.filter((h) => h.id !== id);
+  saveHistory();
+}
+
+async function clearHistory() {
+  const confirmed = await modal.confirm(t('vscodeQuery.confirmClearHistory'));
+  if (!confirmed) return;
+  history.value = [];
+  saveHistory();
+}
+
+function formatTime(time: number) {
+  const d = new Date(time);
+  return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
+}
+
+function truncateSql(sql: string) {
+  const oneLine = sql.replace(/\s+/g, ' ').trim();
+  return oneLine.length > 90 ? oneLine.slice(0, 90) + '…' : oneLine;
 }
 
 function clearQuery() {
@@ -195,6 +327,75 @@ function formatCell(cell: any) {
 
 .btn-secondary:hover {
   background-color: var(--dbt-button-secondaryHoverBackground);
+}
+
+.btn-sm {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.export-format {
+  padding: 4px 6px;
+  border: 1px solid var(--dbt-input-border);
+  background: var(--dbt-input-background);
+  color: var(--dbt-input-foreground);
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.history-panel {
+  max-height: 200px;
+  overflow: auto;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--dbt-panel-border);
+  background: var(--dbt-editorGroupHeader-tabsBackground);
+}
+
+.history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
+.history-empty {
+  padding: 10px;
+  font-size: 12px;
+  color: var(--dbt-descriptionForeground);
+}
+
+.history-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  border-top: 1px solid var(--dbt-panel-border);
+}
+
+.history-sql {
+  flex: 1;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--dbt-foreground);
+  text-align: left;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.history-sql code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-time {
+  flex: none;
+  color: var(--dbt-descriptionForeground);
 }
 
 .query-editor {

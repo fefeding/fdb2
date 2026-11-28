@@ -52,7 +52,7 @@ export class WebViewProvider {
     // 复用已存在的面板时它早已 ready，不会再发 'ready'，需直接下发；
     // 同时保留 pending：若面板恰好正在重载（ready 未到），重载完成时会重新投递
     this.pending.set(panel, init);
-    if (existed) panel.webview.postMessage(init);
+    if (existed) panel.webview.postMessage(init).then(undefined, () => undefined);
   }
 
   showQueryPanel(connectionId?: string): void {
@@ -62,7 +62,7 @@ export class WebViewProvider {
     if (!connectionId) return;
     const init = { command: 'selectConnection', data: { id: connectionId } };
     this.pending.set(panel, init);
-    if (existed) panel.webview.postMessage(init);
+    if (existed) panel.webview.postMessage(init).then(undefined, () => undefined);
   }
 
   showDatabasePanel(connectionId?: string): void {
@@ -72,7 +72,7 @@ export class WebViewProvider {
     if (!connectionId) return;
     const init = { command: 'selectConnection', data: { id: connectionId } };
     this.pending.set(panel, init);
-    if (existed) panel.webview.postMessage(init);
+    if (existed) panel.webview.postMessage(init).then(undefined, () => undefined);
   }
 
   /**
@@ -90,14 +90,16 @@ export class WebViewProvider {
 
   async showTableDataPanel(connectionId: string, database: string, table: string): Promise<void> {
     const viewType = 'dbtool.tableData';
+    // 必须先取到连接类型再创建面板：webview 的 ready 可能在 await 期间到达，
+    // 若先 createPanel 后 await，ready 会 flush 一个不完整的 pending（init 竞态）。
+    const type = await this.connectionTypeOf(connectionId);
     const existed = this.panels.has(viewType);
     const panel = this.createPanel(viewType, `数据: ${table}`, 'tableData');
     // 带上连接类型：webview 据此判断是否走文档模式（MongoDB）
-    const type = await this.connectionTypeOf(connectionId);
     const init = { command: 'init', data: { connectionId, database, table, type } };
     if (existed) {
       // 面板已就绪，不会再发 'ready'，直接下发新 init
-      panel.webview.postMessage(init);
+      panel.webview.postMessage(init).then(undefined, () => undefined);
     } else {
       this.pending.set(panel, init);
     }
@@ -105,12 +107,13 @@ export class WebViewProvider {
 
   async showTableStructurePanel(connectionId: string, database: string, table: string): Promise<void> {
     const viewType = 'dbtool.tableStructure';
+    // 同 showTableDataPanel：先补齐 init 数据再创建面板，避免 ready 抢跑。
+    const type = await this.connectionTypeOf(connectionId);
     const existed = this.panels.has(viewType);
     const panel = this.createPanel(viewType, `结构: ${table}`, 'tableStructure');
-    const type = await this.connectionTypeOf(connectionId);
     const init = { command: 'init', data: { connectionId, database, table, type } };
     if (existed) {
-      panel.webview.postMessage(init);
+      panel.webview.postMessage(init).then(undefined, () => undefined);
     } else {
       this.pending.set(panel, init);
     }
@@ -127,7 +130,7 @@ export class WebViewProvider {
     const existed = this.panels.has(connId);
     const panel = this.createPanel(viewType, 'fdb2 数据库工作台', 'explorer', connId);
     if (existed) {
-      panel.webview.postMessage({ command: 'navigate', data: query });
+      panel.webview.postMessage({ command: 'navigate', data: query }).then(undefined, () => undefined);
     } else {
       this.pending.set(panel, { command: 'navigate', data: query });
     }
@@ -266,9 +269,21 @@ export class WebViewProvider {
   private async handleMessage(message: any, panel: vscode.WebviewPanel): Promise<void> {
     const post = (m: any) => {
       this.log(`=> ${m.command} ${m.command === 'tableData' || m.command === 'tableInfo' ? JSON.stringify(m.data).slice(0, 300) : ''}`);
-      panel.webview.postMessage(m);
+      // 面板可能已被用户关闭：postMessage 会 reject，必须显式吞掉避免
+      // 污染全局 unhandledRejection 日志。
+      panel.webview.postMessage(m).then(undefined, () => undefined);
     };
     this.log(`<= ${message.command} ${message.data ? JSON.stringify(message.data).slice(0, 300) : ''}`);
+    // 文档型写操作统一回 {ret,msg}：后端 insert/update/delete 的返回体各不相同
+    // （有的返回 {sql,result}，有的返回 {success:true}），webview 无法用 ret 判断成败。
+    const runDoc = async (op: () => Promise<any>, msg = '操作成功'): Promise<void> => {
+      try {
+        await op();
+        post({ command: 'documentSaved', data: { ret: 0, msg } });
+      } catch (e: any) {
+        post({ command: 'documentSaved', data: { ret: 500, msg: e?.message || String(e) } });
+      }
+    };
     try {
       switch (message.command) {
         case 'apiRequest': {
@@ -363,37 +378,37 @@ export class WebViewProvider {
           return;
         // ---- 文档型（MongoDB）操作：新增/更新/删除走 _id，索引与聚合走各自路由 ----
         case 'insertDocument':
-          post({
-            command: 'documentSaved',
-            data: await this.bridge.call('/api/database/insertData', {
+          await runDoc(
+            () => this.bridge.call('/api/database/insertData', {
               id: message.data.id, database: message.data.database, table: message.data.table, data: message.data.data
-            })
-          });
+            }),
+            '文档已新增'
+          );
           return;
         case 'updateDocument':
-          post({
-            command: 'documentSaved',
-            data: await this.bridge.call('/api/database/updateData', {
+          await runDoc(
+            () => this.bridge.call('/api/database/updateData', {
               id: message.data.id, database: message.data.database, table: message.data.table,
               data: message.data.data, docId: message.data.docId
-            })
-          });
+            }),
+            '文档已更新'
+          );
           return;
         case 'deleteDocument':
-          post({
-            command: 'documentSaved',
-            data: await this.bridge.call('/api/database/deleteData', {
+          await runDoc(
+            () => this.bridge.call('/api/database/deleteData', {
               id: message.data.id, database: message.data.database, table: message.data.table, docId: message.data.docId
-            })
-          });
+            }),
+            '文档已删除'
+          );
           return;
         case 'truncateCollection':
-          post({
-            command: 'documentSaved',
-            data: await this.bridge.call(
+          await runDoc(
+            () => this.bridge.call(
               `/api/database/truncateTable/${message.data.id}/${message.data.database}/${message.data.table}`, {}
-            )
-          });
+            ),
+            '集合已清空'
+          );
           return;
         case 'getIndexes':
           post({
@@ -404,10 +419,10 @@ export class WebViewProvider {
           });
           return;
         case 'createIndex':
-          post({ command: 'documentSaved', data: await this.bridge.call('/api/database/createIndex', message.data) });
+          await runDoc(() => this.bridge.call('/api/database/createIndex', message.data), '索引已创建');
           return;
         case 'dropIndex':
-          post({ command: 'documentSaved', data: await this.bridge.call('/api/database/dropIndex', message.data) });
+          await runDoc(() => this.bridge.call('/api/database/dropIndex', message.data), '索引已删除');
           return;
         case 'aggregate':
           post({ command: 'aggregateResult', data: await this.bridge.call('/api/database/aggregate', message.data) });

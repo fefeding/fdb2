@@ -555,7 +555,11 @@ async function handleSubmit() {
             props.connection?.id || '', props.database || '', props.tableName || '', doc
           );
       loading.value = false;
-      emit('submit', response);
+      if (response?.ret === 0) {
+        emit('submit', response);
+      } else {
+        toast.error(response?.msg || t('tableDetail.operationFailed'));
+      }
       return;
     }
 
@@ -659,12 +663,15 @@ async function handleSubmit() {
 // 获取主键条件
 function getPrimaryKeyWhere() {
   const primaryKeys = props.columns.filter(col => col.isPrimary);
+  // 无主键的表（日志表、只读视图等）退化为用整行原始值定位，
+  // 否则 where 为空对象会被后端判为缺少参数，编辑功能形同虚设。
+  const keys = primaryKeys.length > 0 ? primaryKeys : props.columns;
   const whereClause: any = {};
-  
-  primaryKeys.forEach(key => {
-    whereClause[key.name] = props.data[key.name];
+
+  keys.forEach(key => {
+    whereClause[key.name] = props.data?.[key.name];
   });
-  
+
   return whereClause;
 }
 </script>
