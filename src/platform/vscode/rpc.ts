@@ -37,7 +37,7 @@ function installListener(): void {
 /**
  * 发送 API 请求到扩展宿主，resolve 为 { ret, msg, data } 包装体（与桌面端 HTTP 响应体一致）。
  */
-export function vscodeApiRequest(path: string, data?: any): Promise<any> {
+export function vscodeApiRequest(path: string, data?: any, timeoutMs = 60000): Promise<any> {
     installListener();
     const id = ++seq;
     return new Promise((resolve) => {
@@ -50,13 +50,13 @@ export function vscodeApiRequest(path: string, data?: any): Promise<any> {
         // 数据可能含 Vue Proxy，先序列化为纯对象
         const plain = data != null ? JSON.parse(JSON.stringify(data)) : {};
         getVSCodeBridge().postMessage({ command: 'apiRequest', id, path, data: plain });
-        // 超时兜底（60s），避免 UI 永久 pending
+        // 超时兜底：普通请求 60s；大表导出由调用方放宽，避免文件还没写完就报超时
         setTimeout(() => {
             if (pending.has(id)) {
                 pending.delete(id);
                 resolve({ ret: 504, msg: '请求超时: ' + path });
             }
-        }, 60000);
+        }, timeoutMs);
     });
 }
 

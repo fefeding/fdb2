@@ -285,6 +285,11 @@ export class DatabaseService {
     });
   }
 
+  /** 查询导出任务的批次进度（与 exportTableDataTo* 的 options.jobId 配套） */
+  async getExportProgress(jobId: string) {
+    return request('/api/database/getExportProgress', { jobId });
+  }
+
   /**
    * 手动刷新表列表缓存（全量拉取，用于重名检测等需要最新结构的场景）
    */

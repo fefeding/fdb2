@@ -563,7 +563,7 @@ export class SAPHANADatabaseService extends BaseDatabaseService {
 
         fs.appendFileSync(exportFile, batchSql, 'utf8');
         offset += batchSize;
-        console.log(`SAP HANA导出表数据进度: ${tableName} - 已处理 ${offset} 行`);
+        this.reportExportProgress(options, data.length, `SAP HANA导出表数据进度: ${tableName} - 本批 ${data.length} 行`, 'scanning', true);
       }
 
       return exportFile;
@@ -631,7 +631,7 @@ export class SAPHANADatabaseService extends BaseDatabaseService {
 
         fs.appendFileSync(exportFile, batchCsv, 'utf8');
         offset += batchSize;
-        console.log(`SAP HANA导出表数据到CSV进度: ${tableName} - 已处理 ${offset} 行`);
+        this.reportExportProgress(options, data.length, `SAP HANA导出表数据到CSV进度: ${tableName} - 本批 ${data.length} 行`, 'scanning', true);
       }
 
       return exportFile;
@@ -670,7 +670,7 @@ export class SAPHANADatabaseService extends BaseDatabaseService {
 
         allData = allData.concat(data);
         offset += batchSize;
-        console.log(`SAP HANA导出表数据到JSON进度: ${tableName} - 已处理 ${offset} 行`);
+        this.reportExportProgress(options, data.length, `SAP HANA导出表数据到JSON进度: ${tableName} - 本批 ${data.length} 行`, 'scanning', true);
       }
 
       fs.writeFileSync(exportFile, JSON.stringify(allData, null, 2), 'utf8');
@@ -713,7 +713,7 @@ export class SAPHANADatabaseService extends BaseDatabaseService {
 
         allData = allData.concat(data);
         offset += batchSize;
-        console.log(`SAP HANA导出表数据到Excel进度: ${tableName} - 已处理 ${offset} 行`);
+        this.reportExportProgress(options, data.length, `SAP HANA导出表数据到Excel进度: ${tableName} - 本批 ${data.length} 行`, 'scanning', true);
       }
 
       const ExcelJS = require('exceljs');

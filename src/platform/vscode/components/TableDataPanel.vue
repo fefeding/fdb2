@@ -39,13 +39,17 @@
             <option value="sql">SQL</option>
             <option value="excel">Excel</option>
           </select>
-          <button class="btn btn-secondary" @click="exportCurrentTable">{{ $t('common.export') }}</button>
+          <button class="btn btn-secondary" :disabled="exporting" @click="exportCurrentTable">
+            <span v-if="exporting" class="spinner-border spinner-border-sm me-1" role="status"></span>
+            {{ exporting ? $t('common.exporting') : $t('common.export') }}
+          </button>
         </template>
         <template v-else>
           <button class="btn btn-secondary" @click="loadStructure">刷新</button>
         </template>
       </div>
     </div>
+    <ExportProgress v-if="exporting" :rows="processedRows" :seconds="elapsedSeconds" :phase="phase" />
 
     <div class="content">
       <div v-if="loading" class="loading">
@@ -190,6 +194,8 @@ import { toast } from '@/utils/toast';
 import { modal } from '@/utils/modal';
 import { DatabaseService } from '@/service/database';
 import DataEditor from '@/platform/database/components/data-editor.vue';
+import ExportProgress from '@/platform/database/components/export-progress.vue';
+import { useExportTask } from '@/platform/database/utils/export-task';
 import { isVscodeWebview, vscodePickSaveFolder, vscodeNotifyExported } from '../rpc';
 
 const vscode = getVSCodeBridge();
@@ -197,6 +203,7 @@ const { t } = useI18n();
 // 与桌面端共用同一个 service：VSCode webview 下 request() 自动走 apiRequest 消息桥，
 // 因此这些写操作无需在宿主协议里再增加一套专用命令。
 const databaseService = new DatabaseService();
+const { exporting, processedRows, elapsedSeconds, phase, run: runExport } = useExportTask();
 
 const connectionId = ref('');
 const database = ref('');
@@ -525,33 +532,39 @@ async function dropCurrentTable() {
 }
 
 async function exportCurrentTable() {
-  try {
-    // webview 内 <a download> 不落盘；先让用户选目录，后端直接写到该目录
-    const options = isVscodeWebview() ? { path: await vscodePickSaveFolder() } : undefined;
-    if (isVscodeWebview() && options?.path === null) return;
-    let resp: any;
-    switch (exportFormat.value) {
-      case 'json':
-        resp = await databaseService.exportTableDataToJSON(connectionId.value, database.value, table.value, options);
-        break;
-      case 'sql':
-        resp = await databaseService.exportTableDataToSQL(connectionId.value, database.value, table.value, options);
-        break;
-      case 'excel':
-        resp = await databaseService.exportTableDataToExcel(connectionId.value, database.value, table.value, options);
-        break;
-      default:
-        resp = await databaseService.exportTableDataToCSV(connectionId.value, database.value, table.value, options);
+  await runExport(async ({ jobId }) => {
+    try {
+      // webview 内 <a download> 不落盘；先让用户选目录，后端直接写到该目录
+      let options: { path?: string; jobId: string } = { jobId };
+      if (isVscodeWebview()) {
+        const dir = await vscodePickSaveFolder();
+        if (dir === null) return;
+        options = { path: dir, jobId };
+      }
+      let resp: any;
+      switch (exportFormat.value) {
+        case 'json':
+          resp = await databaseService.exportTableDataToJSON(connectionId.value, database.value, table.value, options);
+          break;
+        case 'sql':
+          resp = await databaseService.exportTableDataToSQL(connectionId.value, database.value, table.value, options);
+          break;
+        case 'excel':
+          resp = await databaseService.exportTableDataToExcel(connectionId.value, database.value, table.value, options);
+          break;
+        default:
+          resp = await databaseService.exportTableDataToCSV(connectionId.value, database.value, table.value, options);
+      }
+      if (resp.ret === 0 && resp.data) {
+        if (isVscodeWebview()) vscodeNotifyExported(resp.data);
+        else toast.success(t('vscodeTableData.exportedTo', { path: resp.data }));
+      } else {
+        toast.error(resp.msg || t('tableDetail.exportFailed'));
+      }
+    } catch (e: any) {
+      toast.error(e?.message || String(e));
     }
-    if (resp.ret === 0 && resp.data) {
-      if (isVscodeWebview()) vscodeNotifyExported(resp.data);
-      else toast.success(t('vscodeTableData.exportedTo', { path: resp.data }));
-    } else {
-      toast.error(resp.msg || t('tableDetail.exportFailed'));
-    }
-  } catch (e: any) {
-    toast.error(e?.message || String(e));
-  }
+  });
 }
 
 function formatCell(cell: any) {

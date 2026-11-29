@@ -22,11 +22,11 @@ export async function exportDataToExcel(
   }
 
   const blob = await exportToExcel(data, headers);
-  downloadFile(blob, filename);
+  await downloadFile(blob, filename);
 }
 
 // 导出为CSV
-export function exportDataToCSV(
+export async function exportDataToCSV(
   data: Array<any>,
   headers: Record<string, string> = {},
   filename: string = 'export.csv'
@@ -65,14 +65,14 @@ export function exportDataToCSV(
     ...rows.map(row => row.join(','))
   ].join('\n');
 
-  const blob = new Blob(['\ufeff' + csvContent], { 
-    type: 'text/csv;charset=utf-8;' 
+  const blob = new Blob(['\ufeff' + csvContent], {
+    type: 'text/csv;charset=utf-8;'
   });
-  downloadFile(blob, filename);
+  await downloadFile(blob, filename);
 }
 
 // 导出为JSON
-export function exportDataToJSON(
+export async function exportDataToJSON(
   data: Array<any>,
   filename: string = 'export.json'
 ) {
@@ -82,14 +82,14 @@ export function exportDataToJSON(
   }
 
   const jsonContent = JSON.stringify(data, null, 2);
-  const blob = new Blob([jsonContent], { 
-    type: 'application/json;charset=utf-8;' 
+  const blob = new Blob([jsonContent], {
+    type: 'application/json;charset=utf-8;'
   });
-  downloadFile(blob, filename);
+  await downloadFile(blob, filename);
 }
 
 // 导出为SQL
-export function exportDataToSQL(
+export async function exportDataToSQL(
   data: Array<any>,
   tableName: string,
   headers: Record<string, string> = {},
@@ -124,10 +124,10 @@ export function exportDataToSQL(
   const sqlContent = `-- Generated at ${new Date().toLocaleString()}\n`;
   const sqlInsert = `INSERT INTO ${tableName} (${columns.join(', ')})\nVALUES\n${values};`;
 
-  const blob = new Blob([sqlContent + sqlInsert], { 
-    type: 'text/plain;charset=utf-8;' 
+  const blob = new Blob([sqlContent + sqlInsert], {
+    type: 'text/plain;charset=utf-8;'
   });
-  downloadFile(blob, filename);
+  await downloadFile(blob, filename);
 }
 
 // 通用的文件下载函数

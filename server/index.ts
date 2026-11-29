@@ -3,6 +3,14 @@ import * as https from "node:https";
 import * as fs from "node:fs";
 import { ConnectionService } from './service/connection.service';
 import { DatabaseService } from './service/database/database.service';
+import {
+  startExportJob,
+  finishExportJob,
+  getExportProgress,
+  reportExportRows,
+  linkExportJob,
+  getExportJobRoute
+} from './service/database/export-progress';
 import { dataModelOf } from './core/dialect';
 import { getDataPath, ensureDataDir } from './utils/data-dir';
 
@@ -35,6 +43,19 @@ const CONNECTION_CONFIG_ROUTES = new Set<string>([
 
 function isRemoteConnection(conn: any): boolean {
   return !!conn && conn.type === 'remote';
+}
+
+/** 监控类接口只允许本地页面/扩展宿主调用，阻止任意网页读取本机 SQL 样本。 */
+function isTrustedLocalRequest(headers?: any): boolean {
+  const origin = headers?.origin || headers?.Origin;
+  if (!origin) return true; // Electron / VSCode 内进程调用没有 Origin
+  try {
+    const url = new URL(String(origin));
+    if (['localhost', '127.0.0.1', '::1'].includes(url.hostname)) return true;
+    return ['vscode-webview:', 'vscode:', 'file:'].includes(url.protocol);
+  } catch {
+    return false;
+  }
 }
 
 /** 深拷贝连接 options，并移除不应下发的远程访问令牌（混合版本兼容） */
@@ -250,11 +271,13 @@ async function proxyToRemote(
     targetPath = '/' + parts.join('/');
   }
   const targetBody = { ...body, id: remoteConnId };
+  // 大表导出可能远超默认 60s，避免代理链路先把请求掐断
+  const timeoutMs = /\/api\/database\/exportTableDataTo/i.test(pathname) ? 30 * 60 * 1000 : 60000;
   const env = await postRemote(
     `${base}${targetPath}`,
     targetBody,
     buildRemoteHeaders(proxyConn, { proxyMarker: false, chain: nextChain }),
-    60000
+    timeoutMs
   );
   if (env && typeof env === 'object' && env.ret && env.ret !== 0) {
     throw new Error(env.msg || '远程服务执行失败');
@@ -448,6 +471,20 @@ const backupScheduler = setInterval(() => {
 (backupScheduler as any).unref?.();
 
 
+/** 包一层导出调用：保持原有「返回文件路径」的响应契约，同时记录可轮询的进度。 */
+async function runTableExport<T>(options: any, exportFn: (opts: any) => Promise<T>): Promise<T> {
+  const jobId = typeof options?.jobId === 'string' ? options.jobId : undefined;
+  startExportJob(jobId);
+  try {
+    const result = await exportFn({ ...(options || {}), jobId });
+    finishExportJob(jobId, 'completed', { path: typeof result === 'string' ? result : undefined });
+    return result;
+  } catch (error: any) {
+    finishExportJob(jobId, 'failed', { message: error?.message || String(error) });
+    throw error;
+  }
+}
+
 // 数据库相关路由处理
 export async function handleDatabaseRoutes(pathname: string, body: any, headers?: any) {
   try {
@@ -478,7 +515,22 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
     // 覆盖数据操作（查询/建表/改结构等）与连接配置的增删改
     const proxy = await resolveRemoteProxy(pathname, body);
     if (proxy) {
-      return await proxyToRemote(proxy.proxyConn, proxy.remoteConnId, pathname, body, chainFromHeaders(headers));
+      // 远程导出：本地登记 job 并记录路由，让客户端轮询能转发到真正写文件的远程服务
+      const localJobId = /\/api\/database\/exportTableDataTo/i.test(pathname)
+        ? (typeof body?.options?.jobId === 'string' ? body.options.jobId : undefined)
+        : undefined;
+      let forwardedBody = body;
+      if (localJobId) {
+        startExportJob(localJobId);
+        const remoteJobId = `${proxy.proxyConn.id}::${localJobId}`;
+        linkExportJob(localJobId, {
+          proxyConnId: proxy.proxyConn.id,
+          remoteConnId: proxy.remoteConnId,
+          remoteJobId
+        });
+        forwardedBody = { ...body, options: { ...(body.options || {}), jobId: remoteJobId } };
+      }
+      return await proxyToRemote(proxy.proxyConn, proxy.remoteConnId, pathname, forwardedBody, chainFromHeaders(headers));
     }
 
     // 对「远程代理配置」本身做数据操作时给出明确提示（配置本身的增删改是允许的）
@@ -804,14 +856,42 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       return result;
     }
 
+    // /api/database/getExportProgress —— 导出进行中时由客户端轮询
+    if (pathname === '/api/database/getExportProgress') {
+      const localJobId = body?.jobId;
+      const route = getExportJobRoute(localJobId);
+      if (route) {
+        try {
+          const proxyConn = await connectionService.getConnectionById(route.proxyConnId);
+          if (proxyConn && isRemoteConnection(proxyConn)) {
+            const remote: any = await proxyToRemote(
+              proxyConn,
+              route.remoteConnId,
+              '/api/database/getExportProgress',
+              { jobId: route.remoteJobId },
+              chainFromHeaders(headers)
+            );
+            if (remote) {
+              // 同步到本地 job：即使转发暂时失败，客户端也能拿到最近一次快照
+              reportExportRows(localJobId, Number(remote.rows) || 0, remote.phase);
+              if (remote.status === 'completed') finishExportJob(localJobId, 'completed', { path: remote.path });
+              else if (remote.status === 'failed') finishExportJob(localJobId, 'failed', { message: remote.message });
+            }
+            return remote;
+          }
+        } catch {
+          // 代理配置缺失或转发失败时回落到本地快照
+        }
+      }
+      return getExportProgress(localJobId);
+    }
+
     // /api/database/exportTableDataToSQL
     if (pathname === '/api/database/exportTableDataToSQL') {
       const { id, database, table, options } = body;
       if (!id || !database || !table) throw Error('Missing parameters: id, database, table');
 
-      // 调用数据库服务导出表数据到SQL文件
-      const exportPath = await databaseService.exportTableDataToSQL(id, database, table, options);
-      return exportPath;
+      return await runTableExport(options, (opts) => databaseService.exportTableDataToSQL(id, database, table, opts));
     }
 
     // /api/database/exportTableDataToCSV
@@ -819,9 +899,7 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       const { id, database, table, options } = body;
       if (!id || !database || !table) throw Error('Missing parameters: id, database, table');
 
-      // 调用数据库服务导出表数据到CSV文件
-      const exportPath = await databaseService.exportTableDataToCSV(id, database, table, options);
-      return exportPath;
+      return await runTableExport(options, (opts) => databaseService.exportTableDataToCSV(id, database, table, opts));
     }
 
     // /api/database/exportTableDataToJSON
@@ -829,9 +907,7 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       const { id, database, table, options } = body;
       if (!id || !database || !table) throw Error('Missing parameters: id, database, table');
 
-      // 调用数据库服务导出表数据到JSON文件
-      const exportPath = await databaseService.exportTableDataToJSON(id, database, table, options);
-      return exportPath;
+      return await runTableExport(options, (opts) => databaseService.exportTableDataToJSON(id, database, table, opts));
     }
 
     // /api/database/exportTableDataToExcel
@@ -839,9 +915,7 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       const { id, database, table, options } = body;
       if (!id || !database || !table) throw Error('Missing parameters: id, database, table');
 
-      // 调用数据库服务导出表数据到Excel文件
-      const exportPath = await databaseService.exportTableDataToExcel(id, database, table, options);
-      return exportPath;
+      return await runTableExport(options, (opts) => databaseService.exportTableDataToExcel(id, database, table, opts));
     }
 
     // /api/database/refreshTableCache（手动全量拉取表列表，忽略预览缓存）

@@ -86,7 +86,7 @@ export class MySQLService extends BaseDatabaseService {
         
         fs.appendFileSync(exportFile, batchContent, 'utf8');
         offset += batchSize;
-        console.log(`MySQL导出CSV进度: ${tableName} - 已处理 ${offset} 行`);
+        this.reportExportProgress(options, data.length, `MySQL导出CSV进度: ${tableName} - 本批 ${data.length} 行`, 'scanning', true);
       }
       
       return exportFile;
@@ -163,7 +163,7 @@ export class MySQLService extends BaseDatabaseService {
         fs.appendFileSync(exportFile, batchContent, 'utf8');
         isFirstBatch = false;
         offset += batchSize;
-        console.log(`MySQL导出JSON进度: ${tableName} - 已处理 ${offset} 行`);
+        this.reportExportProgress(options, data.length, `MySQL导出JSON进度: ${tableName} - 本批 ${data.length} 行`, 'scanning', true);
       }
       
       // 写入 JSON 结束
@@ -181,10 +181,10 @@ export class MySQLService extends BaseDatabaseService {
    */
   async exportTableDataToExcel(dataSource: DataSource, databaseName: string, tableName: string, options?: any): Promise<string> {
     try {
-      // 由于 Excel 文件需要特殊处理，这里先导出为 CSV，然后在前端转换为 Excel
-      // 或者使用专门的库生成 Excel 文件
-      // 这里暂时实现为导出为 CSV，后续可以根据需要优化
-      return this.exportTableDataToCSV(dataSource, databaseName, tableName, options);
+      return await this.writeTableDataToExcel(dataSource, databaseName, tableName, options, async (offset, batchSize) => {
+        const query = `SELECT * FROM ${this.quoteIdentifier(tableName)} LIMIT ${batchSize} OFFSET ${offset}`;
+        return await dataSource.query(query);
+      });
     } catch (error) {
       console.error('MySQL导出Excel失败:', error);
       throw new Error(`导出Excel失败: ${error.message}`);
@@ -752,7 +752,7 @@ export class MySQLService extends BaseDatabaseService {
         offset += batchSize;
         
         // 打印进度信息
-        console.log(`MySQL导出表数据进度: ${tableName} - 已处理 ${offset} 行`);
+        this.reportExportProgress(options, data.length, `MySQL导出表数据进度: ${tableName} - 本批 ${data.length} 行`, 'scanning', true);
       }
       
       return exportFile;

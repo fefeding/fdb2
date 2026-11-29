@@ -57,27 +57,29 @@
           <i class="bi bi-plus-lg"></i> {{ isDocDb ? $t('tableDetail.insertDocument') : $t('tableDetail.insertData') }}
         </button>
         <div class="btn-group">
-          <button class="btn btn-info btn-sm dropdown-toggle" data-bs-toggle="dropdown">
-            <i class="bi bi-download"></i> {{ $t('tableDetail.exportMenu') }}
+          <button class="btn btn-info btn-sm dropdown-toggle" data-bs-toggle="dropdown" :disabled="exporting">
+            <span v-if="exporting" class="spinner-border spinner-border-sm me-1" role="status"></span>
+            <i v-else class="bi bi-download"></i>
+            {{ exporting ? $t('common.exporting') : $t('tableDetail.exportMenu') }}
           </button>
           <ul class="dropdown-menu">
-            <li><button class="dropdown-item" @click="exportTableData('csv')">
+            <li><button class="dropdown-item" :disabled="exporting" @click="exportTableData('csv')">
               <i class="bi bi-file-earmark-spreadsheet me-2"></i>{{ $t('tableDetail.exportCSV') }}
             </button></li>
-            <li><button class="dropdown-item" @click="exportTableData('json')">
+            <li><button class="dropdown-item" :disabled="exporting" @click="exportTableData('json')">
               <i class="bi bi-file-earmark-code me-2"></i>{{ $t('tableDetail.exportJSON') }}
             </button></li>
-            <li><button class="dropdown-item" @click="exportTableData('excel')">
+            <li><button class="dropdown-item" :disabled="exporting" @click="exportTableData('excel')">
               <i class="bi bi-file-earmark-excel me-2"></i>{{ $t('tableDetail.exportExcel') }}
             </button></li>
             <!-- 导出表结构 = CREATE TABLE SQL：文档型无意义 -->
             <template v-if="!isDocDb">
               <li><hr class="dropdown-divider"></li>
-              <li><button class="dropdown-item" @click="exportTableStructure()">
+              <li><button class="dropdown-item" :disabled="exporting" @click="exportTableStructure()">
                 <i class="bi bi-file-earmark-text me-2"></i>{{ $t('tableDetail.exportStructure') }}
               </button></li>
             </template>
-            <li><button class="dropdown-item" @click="exportTableDataSQL()">
+            <li><button class="dropdown-item" :disabled="exporting" @click="exportTableDataSQL()">
               <i class="bi bi-file-earmark-code me-2"></i>{{ $t('tableDetail.exportDataSQL') }}
             </button></li>
           </ul>
@@ -92,6 +94,7 @@
         </button>
       </div>
     </div>
+    <ExportProgress v-if="exporting" :rows="processedRows" :seconds="elapsedSeconds" :phase="phase" />
 
     <!-- 标签页 -->
     <div class="table-tabs">
@@ -385,6 +388,8 @@ import type { ConnectionEntity, TableEntity } from '@/typings/database';
 import { useI18n } from 'vue-i18n';
 import { DatabaseService } from '@/service/database';
 import DataEditor from './data-editor.vue';
+import ExportProgress from './export-progress.vue';
+import { useExportTask } from '../utils/export-task';
 import { isDocumentDb, nounOf } from '@/typings/database-types';
 
 import TableDataGrid from './table-data-grid.vue';
@@ -437,6 +442,7 @@ const emit = defineEmits<{
 
 const databaseService = new DatabaseService();
 const { t } = useI18n();
+const { exporting, processedRows, elapsedSeconds, phase, run: runExport } = useExportTask();
 
 // 引用
 const tableDataGridRef = ref();
@@ -871,61 +877,69 @@ function formatValueForSQL(value: any, type: string): string {
 
 
 async function exportTableData(format: 'csv' | 'json' | 'excel') {
-  try {
-    if (!props.connection || !props.database || !props.table?.name) {
-      await modal.warning(t('tableDetail.missingConnectionInfo'));
-      return;
-    }
+  const outcome = await runExport(async ({ jobId }) => {
+    try {
+      if (!props.connection || !props.database || !props.table?.name) {
+        await modal.warning(t('tableDetail.missingConnectionInfo'));
+        return null;
+      }
 
-    // VSCode 环境：先让用户选择文件保存位置（目录），再传给后端
-    let options: { path: string } | undefined;
-    if (isVSCode) {
-      const dir = await vscodePickSaveFolder();
-      if (dir === null) return; // 用户取消选择
-      options = { path: dir };
-    }
+      // VSCode 环境：先让用户选择文件保存位置（目录），再传给后端
+      let options: { path?: string; jobId: string };
+      if (isVSCode) {
+        const dir = await vscodePickSaveFolder();
+        if (dir === null) return null; // 用户取消选择
+        options = { path: dir, jobId };
+      } else {
+        options = { jobId };
+      }
 
-    // 调用后端API导出表数据
-    let response;
-    switch (format) {
-      case 'csv':
-        response = await databaseService.exportTableDataToCSV(
-          props.connection.id,
-          props.database,
-          props.table.name,
-          options
-        );
-        break;
-      case 'json':
-        response = await databaseService.exportTableDataToJSON(
-          props.connection.id,
-          props.database,
-          props.table.name,
-          options
-        );
-        break;
-      case 'excel':
-        response = await databaseService.exportTableDataToExcel(
-          props.connection.id,
-          props.database,
-          props.table.name,
-          options
-        );
-        break;
-      default:
-        throw new Error(t('tableDetail.unsupportedFormat'));
+      // 调用后端API导出表数据
+      let response;
+      switch (format) {
+        case 'csv':
+          response = await databaseService.exportTableDataToCSV(
+            props.connection.id,
+            props.database,
+            props.table.name,
+            options
+          );
+          break;
+        case 'json':
+          response = await databaseService.exportTableDataToJSON(
+            props.connection.id,
+            props.database,
+            props.table.name,
+            options
+          );
+          break;
+        case 'excel':
+          response = await databaseService.exportTableDataToExcel(
+            props.connection.id,
+            props.database,
+            props.table.name,
+            options
+          );
+          break;
+        default:
+          throw new Error(t('tableDetail.unsupportedFormat'));
+      }
+
+      if (response.ret === 0) return { ok: true as const, path: response.data };
+      return { ok: false as const, msg: response.msg };
+    } catch (error) {
+      console.error('导出表数据失败:', error);
+      return { ok: false as const, msg: (error as any).message };
     }
-    
-    if (response.ret === 0) {
-      // webview 内用宿主提示（可直接在资源管理器中定位文件），其余环境沿用弹窗
-      if (isVscodeWebview() && response.data) vscodeNotifyExported(response.data);
-      else await modal.success(t('tableDetail.exportSuccess', { path: response.data }));
-    } else {
-      await modal.error(t('tableDetail.exportFailed') + ': ' + response.msg);
-    }
-  } catch (error) {
-    console.error('导出表数据失败:', error);
-    modal.error(t('tableDetail.exportFailed') + ': ' + (error as any).message);
+  });
+
+  // 通知在导出态结束后再做，避免弹窗停留期间按钮一直显示「正在导出中」
+  if (!outcome) return;
+  if (outcome.ok) {
+    if (isVscodeWebview() && outcome.path) vscodeNotifyExported(outcome.path);
+    else await modal.success(t('tableDetail.exportSuccess', { path: outcome.path }));
+  } else {
+    await modal.error(t('tableDetail.exportFailed') + ': ' + outcome.msg);
   }
 }
 
@@ -994,37 +1008,45 @@ async function exportTableStructure() {
 }
 
 async function exportTableDataSQL() {
-  try {
-    if (!props.connection || !props.database || !props.table?.name) {
-      await modal.warning(t('tableDetail.missingConnectionInfo'));
-      return;
-    }
+  const outcome = await runExport(async ({ jobId }) => {
+    try {
+      if (!props.connection || !props.database || !props.table?.name) {
+        await modal.warning(t('tableDetail.missingConnectionInfo'));
+        return null;
+      }
 
-    // VSCode 环境：先让用户选择文件保存位置（目录），再传给后端
-    let options: { path: string } | undefined;
-    if (isVSCode) {
-      const dir = await vscodePickSaveFolder();
-      if (dir === null) return; // 用户取消选择
-      options = { path: dir };
-    }
+      // VSCode 环境：先让用户选择文件保存位置（目录），再传给后端
+      let options: { path?: string; jobId: string };
+      if (isVSCode) {
+        const dir = await vscodePickSaveFolder();
+        if (dir === null) return null; // 用户取消选择
+        options = { path: dir, jobId };
+      } else {
+        options = { jobId };
+      }
 
-    // 调用后端API导出表数据
-    const response = await databaseService.exportTableDataToSQL(
-      props.connection.id,
-      props.database,
-      props.table.name,
-      options
-    );
-    
-    if (response.ret === 0) {
-      if (isVscodeWebview() && response.data) vscodeNotifyExported(response.data);
-      else await modal.success(t('tableDetail.exportSuccess', { path: response.data }));
-    } else {
-      await modal.error(t('tableDetail.exportFailed') + ': ' + response.msg);
+      // 调用后端API导出表数据
+      const response = await databaseService.exportTableDataToSQL(
+        props.connection.id,
+        props.database,
+        props.table.name,
+        options
+      );
+
+      if (response.ret === 0) return { ok: true as const, path: response.data };
+      return { ok: false as const, msg: response.msg };
+    } catch (error) {
+      console.error('导出表数据失败:', error);
+      return { ok: false as const, msg: (error as any).message };
     }
-  } catch (error) {
-    console.error('导出表数据失败:', error);
-    modal.error(t('tableDetail.exportFailed') + ': ' + (error as any).message);
+  });
+
+  if (!outcome) return;
+  if (outcome.ok) {
+    if (isVscodeWebview() && outcome.path) vscodeNotifyExported(outcome.path);
+    else await modal.success(t('tableDetail.exportSuccess', { path: outcome.path }));
+  } else {
+    await modal.error(t('tableDetail.exportFailed') + ': ' + outcome.msg);
   }
 }
 

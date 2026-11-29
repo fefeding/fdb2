@@ -19,7 +19,9 @@ export async function requestServer(url: string, data?: any, option?: AxiosReque
     if (typeof __VS_CODE_ENV__ !== 'undefined' && __VS_CODE_ENV__) {
         try {
             const apiPath = url.replace(/^(http(s)?:)?\/\//, '').replace(/.*?\/api\//, '/api/');
-            const body = await vscodeApiRequest(apiPath, data);
+            // 服务端分片导出大表可能远超 60s，放宽该类请求的 RPC 超时
+            const isLongExport = /\/api\/database\/exportTableDataTo/i.test(apiPath);
+            const body = await vscodeApiRequest(apiPath, data, isLongExport ? 30 * 60 * 1000 : undefined);
             return {
                 status: 200,
                 statusText: 'OK',

@@ -105,9 +105,10 @@
           </span>
         </div>
         <div class="results-actions">
-          <button class="btn-export" @click="exportResults" v-if="queryResults.length > 0">
-            <i class="bi bi-download"></i>
-            <span>导出</span>
+          <button class="btn-export" @click="exportResults" v-if="queryResults.length > 0" :disabled="exporting">
+            <span v-if="exporting" class="spinner-border spinner-border-sm" role="status"></span>
+            <i v-else class="bi bi-download"></i>
+            <span>{{ exporting ? $t('common.exporting') : '导出' }}</span>
           </button>
           <button class="btn-clear-results" @click="clearResults">
             <i class="bi bi-x-lg"></i>
@@ -222,6 +223,7 @@ const selectedDatabase = ref('');
 const connections = ref<ConnectionEntity[]>([]);
 const databases = ref<string[]>([]);
 const queryResults = ref<any[]>([]);
+const exporting = ref(false);
 const resultColumns = ref<string[]>([]);
 const savedQueries = ref<SavedQuery[]>([]);
 const isExecuting = ref(false);
@@ -563,17 +565,21 @@ function sortByColumn(column: string) {
   }
 }
 
-function exportResults() {
+async function exportResults() {
   if (queryResults.value.length === 0) return;
-  
-  // 生成表头映射
-  const headers: Record<string, string> = {};
-  columns.value.forEach(col => {
-    headers[col] = col;
-  });
+  exporting.value = true;
+  try {
+    // 生成表头映射
+    const headers: Record<string, string> = {};
+    columns.value.forEach(col => {
+      headers[col] = col;
+    });
 
-  // 使用导出工具（静态导入，兼容 VSCode IIFE webview 构建）
-  exportDataToCSV(queryResults.value, headers, `query_results_${new Date().getTime()}.csv`);
+    // 使用导出工具（静态导入，兼容 VSCode IIFE webview 构建）
+    await exportDataToCSV(queryResults.value, headers, `query_results_${new Date().getTime()}.csv`);
+  } finally {
+    exporting.value = false;
+  }
 }
 
 function formatCellValue(value: any): string {

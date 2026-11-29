@@ -1,11 +1,14 @@
 import { DataSource } from 'typeorm';
-import { 
-  DatabaseEntity, 
-  TableEntity, 
-  ColumnEntity, 
-  IndexEntity, 
-  ForeignKeyEntity 
+import * as fs from 'fs';
+import * as path from 'path';
+import {
+  DatabaseEntity,
+  TableEntity,
+  ColumnEntity,
+  IndexEntity,
+  ForeignKeyEntity
 } from '../../model/database.entity';
+import { reportExportRows, addExportRows } from './export-progress';
 
 /**
  * 数据库服务基础类
@@ -417,6 +420,78 @@ export abstract class BaseDatabaseService {
   async restoreDatabase(dataSource: DataSource, databaseName: string, filePath: string, options?: any): Promise<void> {
     // 默认实现，子类可以重写
     throw new Error(`数据库类型 ${this.getDatabaseType()} 不支持恢复数据库`);
+  }
+
+  /**
+   * 方言批次循环统一通过该入口上报进度；没有 jobId 时只保留原有控制台日志。
+   * accumulate=true 时 rows 表示「本批实际行数」，按增量累加（方言传 data.length），
+   * 避免沿用 OFFSET 累加导致最后一批行数虚高。
+   */
+  protected reportExportProgress(
+    options: any,
+    rows: number,
+    label?: string,
+    phase = 'scanning',
+    accumulate = false
+  ): void {
+    if (label) console.log(label);
+    if (accumulate) addExportRows(options?.jobId, rows, phase);
+    else reportExportRows(options?.jobId, rows, phase);
+  }
+
+  /**
+   * 通用 XLSX 写入：由子类提供方言自己的分批查询，避免再退化为 CSV。
+   * 使用 ExcelJS 流式 WorkbookWriter，逐批写盘并提交，不在内存里保留全量行。
+   */
+  protected async writeTableDataToExcel(
+    dataSource: DataSource,
+    databaseName: string,
+    tableName: string,
+    options: any,
+    fetchBatch: (offset: number, batchSize: number) => Promise<any[]>
+  ): Promise<string> {
+    const exportPath = options?.path || path.join(__dirname, '..', '..', '..', 'data', 'exports');
+    if (!fs.existsSync(exportPath)) {
+      fs.mkdirSync(exportPath, { recursive: true });
+    }
+
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const exportFile = path.join(exportPath, `${tableName}_data_${timestamp}.xlsx`);
+
+    const columns = await this.getColumns(dataSource, databaseName, tableName);
+    const columnNames = columns.map((column) => column.name);
+
+    const ExcelJS = require('exceljs');
+    const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
+      filename: exportFile,
+      useStyles: false,
+      useSharedStrings: false
+    });
+    const worksheet = workbook.addWorksheet(tableName);
+    worksheet.columns = columnNames.map((name) => ({ header: name, key: name }));
+
+    const batchSize = options?.batchSize || 10000;
+    let offset = 0;
+    let written = 0;
+
+    while (true) {
+      const data = await fetchBatch(offset, batchSize);
+      if (!data || data.length === 0) {
+        break;
+      }
+      for (const row of data) {
+        worksheet.addRow(row);
+      }
+      worksheet.commit();
+      written += data.length;
+      offset += batchSize;
+      this.reportExportProgress(options, data.length, `${this.getDatabaseType()}导出Excel进度: ${tableName} - 已处理 ${written} 行`, 'scanning', true);
+    }
+
+    this.reportExportProgress(options, written, `${this.getDatabaseType()}导出Excel文件写入中: ${tableName}`, 'writing');
+    await workbook.commit();
+
+    return exportFile;
   }
 
   /**

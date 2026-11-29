@@ -686,7 +686,7 @@ ALTER DATABASE OPEN;
         offset += batchSize;
         
         // 打印进度信息
-        console.log(`Oracle导出表数据进度: ${tableName} - 已处理 ${offset} 行`);
+        this.reportExportProgress(options, data.length, `Oracle导出表数据进度: ${tableName} - 本批 ${data.length} 行`, 'scanning', true);
       }
       
       return exportFile;
@@ -770,7 +770,7 @@ ALTER DATABASE OPEN;
         offset += batchSize;
         
         // 打印进度信息
-        console.log(`Oracle导出表数据到CSV进度: ${tableName} - 已处理 ${offset} 行`);
+        this.reportExportProgress(options, data.length, `Oracle导出表数据到CSV进度: ${tableName} - 本批 ${data.length} 行`, 'scanning', true);
       }
       
       return exportFile;
@@ -826,7 +826,7 @@ ALTER DATABASE OPEN;
         isFirstBatch = false;
         
         // 打印进度信息
-        console.log(`Oracle导出表数据到JSON进度: ${tableName} - 已处理 ${offset} 行`);
+        this.reportExportProgress(options, data.length, `Oracle导出表数据到JSON进度: ${tableName} - 本批 ${data.length} 行`, 'scanning', true);
       }
       
       // 写入 JSON 尾部
@@ -844,9 +844,10 @@ ALTER DATABASE OPEN;
    */
   async exportTableDataToExcel(dataSource: DataSource, databaseName: string, tableName: string, options?: any): Promise<string> {
     try {
-      // 由于 Excel 文件格式复杂，这里我们先导出为 CSV，然后可以考虑使用库来转换
-      // 或者直接调用其他服务来处理 Excel 导出
-      return this.exportTableDataToCSV(dataSource, databaseName, tableName, options);
+      return await this.writeTableDataToExcel(dataSource, databaseName, tableName, options, async (offset, batchSize) => {
+        const query = `SELECT * FROM (SELECT a.*, ROWNUM rnum FROM (SELECT * FROM ${this.quoteIdentifier(tableName)}) a WHERE ROWNUM <= ${offset + batchSize}) WHERE rnum > ${offset}`;
+        return await this.dbQuery(dataSource, query);
+      });
     } catch (error) {
       console.error('Oracle导出表数据到Excel失败:', error);
       throw new Error(`导出表数据到Excel失败: ${error.message}`);

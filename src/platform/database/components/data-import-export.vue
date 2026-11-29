@@ -388,9 +388,10 @@
               <i class="bi bi-download" v-if="!isExporting"></i>
               <i class="bi bi-arrow-clockwise spin" v-if="isExporting"></i>
               <span v-if="!isExporting">{{ $t('importExport.startExport') }}</span>
-              <span v-if="isExporting">{{ $t('importExport.exporting') }}</span>
+              <span v-if="isExporting">{{ $t('common.exporting') }}</span>
             </button>
           </div>
+          <ExportProgress v-if="isExporting" :client-side="true" :seconds="exportSeconds" />
         </div>
 
         <!-- 导出预览 -->
@@ -430,11 +431,12 @@
 </template>
 
 <script lang="ts" setup>
-import { ref, computed, onMounted, watch } from 'vue';
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ConnectionService, DatabaseService } from '@/service/database';
 import type { ConnectionEntity } from '@/typings/database';
 import { exportDataToCSV, exportDataToJSON, exportDataToExcel, exportDataToSQL } from '../utils/export';
+import ExportProgress from './export-progress.vue';
 import { readExcel, decodeBook } from '@/utils/xlsx';
 import { toast } from '@/utils/toast';
 import { modal } from '@/utils/modal';
@@ -525,6 +527,12 @@ const selectedColumns = ref<string[]>([]);
 const exportPreview = ref<any[]>([]);
 const exportTotalCount = ref(0);
 const isExporting = ref(false);
+const exportSeconds = ref(0);
+let exportClock: ReturnType<typeof setInterval> | null = null;
+onUnmounted(() => {
+  if (exportClock) clearInterval(exportClock);
+  exportClock = null;
+});
 const showImportDetails = ref(false);
 const showExportDetails = ref(false);
 
@@ -1008,6 +1016,11 @@ async function startExport() {
   }
 
   isExporting.value = true;
+  const startedAt = Date.now();
+  exportSeconds.value = 0;
+  exportClock = setInterval(() => {
+    exportSeconds.value = Math.floor((Date.now() - startedAt) / 1000);
+  }, 500);
 
   try {
     const limit = exportConfig.value.limit > 0 ? exportConfig.value.limit : 10000;
@@ -1041,6 +1054,8 @@ async function startExport() {
     console.error('导出失败:', error);
     toast.error(t('importExport.exportFailed', { msg: error instanceof Error ? error.message : String(error) }));
   } finally {
+    if (exportClock) clearInterval(exportClock);
+    exportClock = null;
     isExporting.value = false;
   }
 }

@@ -15,7 +15,10 @@
         <option value="csv">CSV</option>
         <option value="json">JSON</option>
       </select>
-      <button class="btn btn-secondary" :disabled="!results" @click="exportResult">{{ $t('vscodeQuery.exportResult') }}</button>
+      <button class="btn btn-secondary" :disabled="!results || exporting" @click="exportResult">
+        <span v-if="exporting" class="spinner-border spinner-border-sm me-1" role="status"></span>
+        {{ exporting ? $t('common.exporting') : $t('vscodeQuery.exportResult') }}
+      </button>
     </div>
 
     <div v-if="showHistory" class="history-panel">
@@ -99,6 +102,7 @@ const selectedConnectionId = ref('');
 const queryText = ref('');
 const results = ref<any>(null);
 const loading = ref(false);
+const exporting = ref(false);
 const queryTextarea = ref<HTMLTextAreaElement | null>(null);
 
 interface QueryHistoryItem {
@@ -215,23 +219,28 @@ function formatSQL() {
   queryText.value = sql;
 }
 
-function exportResult() {
+async function exportResult() {
   if (!results.value?.columns?.length) {
     toast.warning(t('vscodeQuery.noExportResult'));
     return;
   }
-  const data = results.value.rows.map((row: any[]) => {
-    const obj: Record<string, any> = {};
-    results.value.columns.forEach((col: string, i: number) => {
-      obj[col] = row[i];
+  exporting.value = true;
+  try {
+    const data = results.value.rows.map((row: any[]) => {
+      const obj: Record<string, any> = {};
+      results.value.columns.forEach((col: string, i: number) => {
+        obj[col] = row[i];
+      });
+      return obj;
     });
-    return obj;
-  });
-  const filename = formatFileName('query_result', exportFormat.value);
-  if (exportFormat.value === 'json') {
-    exportDataToJSON(data, filename);
-  } else {
-    exportDataToCSV(data, {}, filename);
+    const filename = formatFileName('query_result', exportFormat.value);
+    if (exportFormat.value === 'json') {
+      await exportDataToJSON(data, filename);
+    } else {
+      await exportDataToCSV(data, {}, filename);
+    }
+  } finally {
+    exporting.value = false;
   }
 }
 

@@ -52,8 +52,10 @@
               <button class="btn btn-sm btn-outline-secondary me-2" @click="formatJsonResult">
                 <i class="bi bi-braces"></i> {{ $t('common.format') }}
               </button>
-              <button class="btn btn-sm btn-outline-secondary" @click="exportResult('json')">
-                <i class="bi bi-file-earmark-code"></i> {{ $t('sqlExecutor.exportJSON') }}
+              <button class="btn btn-sm btn-outline-secondary" :disabled="exporting" @click="exportResult('json')">
+                <span v-if="exporting" class="spinner-border spinner-border-sm me-1" role="status"></span>
+                <i v-else class="bi bi-file-earmark-code"></i>
+                {{ exporting ? $t('common.exporting') : $t('sqlExecutor.exportJSON') }}
               </button>
             </div>
           </div>
@@ -111,6 +113,7 @@ const { t } = useI18n();
 // 响应式数据
 const sqlQuery = ref('');
 const loading = ref(false);
+const exporting = ref(false);
 const sqlResult = ref<any>(null);
 const containerRef = ref<HTMLElement | null>(null);
 const editorRef = ref<HTMLElement | null>(null);
@@ -327,25 +330,29 @@ function formatCellValue(value: any): string {
   return strValue;
 }
 
-function exportResult(format: 'json') {
+async function exportResult(format: 'json') {
   if (!sqlResult.value) {
     return;
   }
-  
-  const filename = formatFileName('sql_result', format);
-  
-  // 准备要导出的JSON数据
-  let jsonData;
-  if (sqlResult.value.success) {
-    jsonData = sqlResult.value.data;
-  } else {
-    jsonData = {
-      error: sqlResult.value.error
-    };
+  exporting.value = true;
+  try {
+    const filename = formatFileName('sql_result', format);
+
+    // 准备要导出的JSON数据
+    let jsonData;
+    if (sqlResult.value.success) {
+      jsonData = sqlResult.value.data;
+    } else {
+      jsonData = {
+        error: sqlResult.value.error
+      };
+    }
+
+    // 导出JSON数据
+    await exportDataToJSON(jsonData, filename);
+  } finally {
+    exporting.value = false;
   }
-  
-  // 导出JSON数据
-  exportDataToJSON(jsonData, filename);
 }
 
 // 初始化SQL编辑器
