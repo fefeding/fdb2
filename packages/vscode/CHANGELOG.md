@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.30
+
+- **安全与执行计划**：EXPLAIN 仅接受单条只读 SQL；慢查询采样补齐 CRUD/DDL，并对 SQL 字面量与错误文本脱敏；监控接口限制为本地/扩展宿主调用
+- **健康检查与监控**：MySQL `CHECK TABLE` 错误行不再误报健康；表清单失败时跳过依赖检查；补齐索引有效性降级、原因码与中英文展示
+- **导出与进度**：ClickHouse / CockroachDB / SAP HANA 改用流式 XLSX 写出；MongoDB 导出游标确保关闭；Oracle 不再导出分页辅助列 `RNUM`；导出进度增加写盘心跳与运行中任务保护
+- **服务端与 CI**：统一健康检查路由、实验性标记与字符串参数校验；代理环路按归一化 URL 检测；CI 测试任务收窄权限并修正 pnpm 缓存路径
+
 ## 1.2.29
 
 - **建表字段类型完善**：新增 ClickHouse / CockroachDB / SAP HANA 类型选项；修复 ClickHouse 类型大小写与复合类型 DDL；不支持自增的数据库不再显示可勾选的自增框
