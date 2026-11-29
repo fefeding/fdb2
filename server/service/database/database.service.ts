@@ -5,7 +5,15 @@ import {
   DatabaseEntity,
   TableEntity
 } from '../../model/database.entity';
-import { getDialectInfo, quoteIdentifier } from '../../core/dialect';
+import { getDialectInfo, getHealthCheckMode, quoteIdentifier } from '../../core/dialect';
+import { classifySql } from '../../core/query-builder';
+import { isSafeReadOnlySql } from '../../core/sql-safety';
+import {
+  clearSlowQueries,
+  listSlowQueries,
+  recordQuery,
+  type QuerySource
+} from '../../core/query-metrics';
 import { canonicalizeTableEntity, canonicalizeTableSpec } from '../../core/schema/canonical';
 import { diffTable } from '../../core/schema/diff';
 import { ddlCapabilities, emitAlterDdl, emitCreateDdl, tableNameEquals } from '../../core/schema/ddl-emitter';
@@ -271,12 +279,47 @@ export class DatabaseService {
   }
 
   /**
-   * 执行SQL查询
+   * 执行SQL查询。source='editor' 的查询会进入进程内慢查询采样，不写磁盘。
    */
-  async executeQuery(connectionId: string, sql: string, databaseName?: string): Promise<any> {
-    const dataSource = await this.connectionService.getActiveConnection(connectionId, databaseName);
-    const databaseService = this.getDatabaseService(dataSource.options.type as string);
-    return databaseService.executeQuery(dataSource, sql);
+  async executeQuery(
+    connectionId: string,
+    sql: string,
+    databaseName?: string,
+    source: QuerySource = 'internal'
+  ): Promise<any> {
+    const startedAt = Date.now();
+    let dialect = 'unknown';
+    let rowCount: number | null = null;
+    let success = false;
+    let errorMessage: string | undefined;
+
+    try {
+      const dataSource = await this.connectionService.getActiveConnection(connectionId, databaseName);
+      dialect = String(dataSource.options.type || '');
+      const databaseService = this.getDatabaseService(dialect);
+      const result = await databaseService.executeQuery(dataSource, sql);
+      rowCount = Array.isArray(result) ? result.length : null;
+      success = true;
+      return result;
+    } catch (error: any) {
+      errorMessage = error?.message ? String(error.message).split('\n')[0] : String(error);
+      throw error;
+    } finally {
+      // 所有经 executeQuery 的语句都参与采样：编辑器查询与表数据 CRUD/DDL 都可能成为慢查询。
+      const kind = classifySql(sql).kind;
+      recordQuery({
+        connectionId,
+        database: databaseName,
+        dialect,
+        sql,
+        type: kind === 'select' || kind === 'write' || kind === 'ddl' ? kind : 'other',
+        durationMs: Date.now() - startedAt,
+        success,
+        rowCount,
+        errorMessage,
+        source
+      });
+    }
   }
 
   // ---- 表列表缓存 ----
@@ -900,7 +943,8 @@ export class DatabaseService {
         label: 'MongoDB',
         icon: 'bi-database',
         defaultPort: 27017,
-        description: 'MongoDB文档数据库',
+        description: 'MongoDB文档数据库（实验性）',
+        experimental: true,
         features: {
           supportSchemas: false,
           supportProcedures: false,
@@ -1179,6 +1223,357 @@ export class DatabaseService {
   /** 修复表 */
   async repairTables(connectionId: string, databaseName: string): Promise<any> {
     return this.runMaintenance(connectionId, databaseName, 'repair');
+  }
+
+  /**
+   * 只读健康检查：能执行完整性检查的方言执行真实检查，其余明确降级为索引有效性或 unsupported。
+   * 不调用任何 repair/optimize 操作，避免把健康检查变成写操作。
+   */
+  async checkDatabaseHealth(connectionId: string, databaseName: string): Promise<any> {
+    const startedAt = Date.now();
+    const dataSource = await this.connectionService.getActiveConnection(connectionId, databaseName);
+    const type = String(dataSource.options.type || '');
+    const info = getDialectInfo(type);
+    const service = this.getDatabaseService(type);
+    const mode = getHealthCheckMode(info.kind);
+    const checks: any[] = [];
+    const maxTables = 50;
+    const reasonOf = (error: any): string => {
+      const message = error?.message ? String(error.message) : String(error);
+      return message.split('\n')[0] ?? '';
+    };
+    const push = (checkKey: string, status: string, detail?: any, target?: string) => {
+      checks.push({
+        checkKey,
+        status,
+        ...(target ? { target } : {}),
+        ...(detail ? { detail } : {}),
+        durationMs: Date.now() - startedAt
+      });
+    };
+
+    try {
+      const connected = info.kind === 'mongodb'
+        ? Array.isArray(await service.getDatabases(dataSource))
+        : await service.testConnection(dataSource);
+      if (!connected) throw new Error('连通性检查失败');
+      push('connectivity', 'healthy');
+    } catch (error: any) {
+      push('connectivity', 'error', { reasonCode: 'CONNECTIVITY_FAILED', reason: reasonOf(error) });
+    }
+
+    let tables: any[] = [];
+    let inventoryOk = false;
+    try {
+      tables = (await service.getTables(dataSource, databaseName)) || [];
+      inventoryOk = true;
+      push('table_inventory', 'healthy', { tableCount: tables.length });
+    } catch (error: any) {
+      push('table_inventory', 'error', { reasonCode: 'TABLE_LIST_UNAVAILABLE', reason: reasonOf(error) });
+    }
+
+    const visibleTables = tables.slice(0, maxTables);
+    if (!inventoryOk) {
+      push('index_stats', 'skipped', { reasonCode: 'TABLE_LIST_UNAVAILABLE', reason: '表清单不可用，跳过索引统计' });
+    } else {
+      try {
+        let indexCount = 0;
+        for (const table of visibleTables) {
+          const indexes = await service.getIndexes(dataSource, databaseName, table.name);
+          indexCount += Array.isArray(indexes) ? indexes.length : 0;
+        }
+        push('index_stats', 'healthy', {
+          tableCount: visibleTables.length,
+          totalTableCount: tables.length,
+          indexCount,
+          partial: tables.length > maxTables
+        });
+      } catch (error: any) {
+        push('index_stats', 'error', { reason: reasonOf(error) });
+      }
+    }
+
+    if (!inventoryOk) {
+      push(mode === 'index-only' ? 'index_validity' : 'table_integrity', 'skipped', { reasonCode: 'TABLE_LIST_UNAVAILABLE', reason: '表清单不可用，跳过明细检查' });
+    } else if (mode === 'integrity') {
+      switch (info.kind) {
+        case 'sqlite': {
+          try {
+            const result = await dataSource.query('PRAGMA integrity_check');
+            const first = Array.isArray(result) && result.length ? result[0] : undefined;
+            const value = first ? (first.integrity_check ?? Object.values(first)[0]) : undefined;
+            const ok = String(value ?? '').toLowerCase() === 'ok';
+            push('table_integrity', ok ? 'healthy' : 'error', {
+              ...(ok ? {} : { raw: result, reasonCode: 'SQLITE_INTEGRITY_CHECK_FAILED', reason: 'integrity_check 未返回 ok' })
+            }, '*');
+          } catch (error: any) {
+            push('table_integrity', 'error', { reason: reasonOf(error) }, '*');
+          }
+          break;
+        }
+        case 'mysql':
+          for (const table of visibleTables) {
+            const sql = `CHECK TABLE ${quoteIdentifier(type, String(table.name))}`;
+            try {
+              const result = await dataSource.query(sql);
+              const rows = Array.isArray(result) ? result : result ? [result] : [];
+              const failures = rows.filter((row: any) =>
+                /error/i.test(String(row?.Msg_type ?? '')) || /error/i.test(String(row?.Msg_text ?? '')));
+              if (failures.length > 0) {
+                push('table_integrity', 'error', {
+                  sql,
+                  raw: failures,
+                  reasonCode: 'MYSQL_CHECK_TABLE_ERROR',
+                  reason: String(failures[0]?.Msg_text || 'CHECK TABLE 返回错误')
+                }, String(table.name));
+              } else {
+                push('table_integrity', 'healthy', { raw: result }, String(table.name));
+              }
+            } catch (error: any) {
+              push('table_integrity', 'error', { sql, reason: reasonOf(error) }, String(table.name));
+            }
+          }
+          break;
+        case 'mssql':
+          for (const table of visibleTables) {
+            const name = String(table.name).replace(/'/g, "''");
+            const sql = `DBCC CHECKTABLE('${name}') WITH NO_INFOMSGS`;
+            try {
+              const result = await dataSource.query(sql);
+              push('table_integrity', 'healthy', { raw: result }, String(table.name));
+            } catch (error: any) {
+              push('table_integrity', 'error', { sql, reason: reasonOf(error) }, String(table.name));
+            }
+          }
+          break;
+        case 'mongodb':
+          for (const table of visibleTables) {
+            try {
+              const nativeDb = (dataSource.driver as any)?.queryRunner?.databaseConnection?.db?.(databaseName);
+              if (!nativeDb) throw new Error('无法获取 MongoDB 原生数据库句柄');
+              const result = await nativeDb.collection(String(table.name)).validate();
+              const ok = result?.valid !== false && result?.ok !== 0;
+              push('table_integrity', ok ? 'healthy' : 'error', ok ? undefined : { raw: result }, String(table.name));
+            } catch (error: any) {
+              push('table_integrity', 'error', { reason: reasonOf(error) }, String(table.name));
+            }
+          }
+          break;
+      }
+    } else if (mode === 'index-only') {
+      if (info.kind === 'cockroachdb') {
+        push('unsupported', 'unsupported', {
+          reasonCode: 'COCKROACH_INDEX_VALIDITY_UNSUPPORTED',
+          reason: 'CockroachDB 未提供等价的只读索引有效性检查'
+        });
+      } else {
+        try {
+          const rows = await dataSource.query(`
+            SELECT COUNT(*) AS invalid_indexes
+            FROM pg_index i
+            JOIN pg_class c ON c.oid = i.indrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE NOT i.indisvalid
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND c.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())
+          `);
+          const first = Array.isArray(rows) && rows.length ? rows[0] : {};
+          const invalid = Number(first.invalid_indexes ?? first.count ?? 0);
+          push('index_validity', invalid === 0 ? 'healthy' : 'error', { invalidIndexes: invalid });
+        } catch (error: any) {
+          push('index_validity', 'error', { reason: reasonOf(error) });
+        }
+      }
+    } else {
+      const reasonCode = info.kind === 'clickhouse'
+        ? 'CLICKHOUSE_INTEGRITY_UNSUPPORTED'
+        : info.kind === 'oracle'
+          ? 'ORACLE_INTEGRITY_UNSUPPORTED'
+          : 'INTEGRITY_UNSUPPORTED';
+      const reason = info.kind === 'clickhouse'
+        ? 'ClickHouse 的 CHECK TABLE 不能经当前 SQL 通道执行，暂不提供只读完整性检查'
+        : info.kind === 'oracle'
+          ? 'Oracle 结构校验需要额外权限且开销较大，健康检查暂不执行'
+          : '当前数据库类型没有可用的只读完整性检查';
+      push('unsupported', 'unsupported', { reasonCode, reason });
+    }
+
+    const summary = {
+      healthy: checks.filter((check) => check.status === 'healthy').length,
+      error: checks.filter((check) => check.status === 'error').length,
+      unsupported: checks.filter((check) => check.status === 'unsupported').length,
+      skipped: checks.filter((check) => check.status === 'skipped').length
+    };
+    const overallStatus = summary.error > 0
+      ? 'error'
+      : summary.unsupported > 0 ? 'unsupported'
+        : summary.skipped > 0 ? 'skipped' : 'healthy';
+    return {
+      dialect: info.kind,
+      mode,
+      integritySupported: mode === 'integrity',
+      checks,
+      summary,
+      overallStatus,
+      truncated: tables.length > maxTables,
+      checkedAt: new Date().toISOString(),
+      durationMs: Date.now() - startedAt
+    };
+  }
+
+  /** 本进程采集的慢查询（按耗时倒序） */
+  getSlowQueries(connectionId?: string, minDurationMs?: number, limit?: number): any[] {
+    if (!connectionId) throw new Error('Missing connection id');
+    return listSlowQueries({ connectionId, minDurationMs, limit });
+  }
+
+  clearSlowQueries(connectionId?: string): number {
+    if (!connectionId) throw new Error('Missing connection id');
+    return clearSlowQueries(connectionId);
+  }
+
+  /** 只读 EXPLAIN：拒绝写语句和多语句，避免 EXPLAIN ANALYZE 造成副作用 */
+  async explainQuery(connectionId: string, sql: string, databaseName?: string): Promise<any> {
+    if (!isSafeReadOnlySql(sql)) {
+      return {
+        supported: false,
+        reasonCode: 'EXPLAIN_UNSAFE_SQL',
+        reason: '只能分析单条无副作用的 SELECT/WITH/SHOW/EXPLAIN 语句'
+      };
+    }
+
+    const dataSource = await this.connectionService.getActiveConnection(connectionId, databaseName);
+    const type = String(dataSource.options.type || '');
+    const info = getDialectInfo(type);
+    const statement = String(sql).trim();
+    const base = { dialect: info.kind, sql: statement };
+
+    if (info.kind === 'mongodb') {
+      return {
+        ...base,
+        supported: false,
+        reasonCode: 'EXPLAIN_MONGODB_UNSUPPORTED',
+        reason: 'MongoDB 不支持 SQL EXPLAIN，请使用聚合管道的 explain'
+      };
+    }
+
+    let explainSql = '';
+    if (/^EXPLAIN\b/i.test(statement)) {
+      explainSql = statement;
+    } else {
+      switch (info.kind) {
+        case 'mysql':
+          explainSql = `EXPLAIN ${statement}`;
+          break;
+        case 'postgres':
+        case 'cockroachdb':
+          explainSql = `EXPLAIN (FORMAT JSON) ${statement}`;
+          break;
+        case 'sqlite':
+          explainSql = `EXPLAIN QUERY PLAN ${statement}`;
+          break;
+        case 'clickhouse':
+          explainSql = `EXPLAIN ${statement}`;
+          break;
+        default:
+          return {
+            ...base,
+            supported: false,
+            reasonCode: 'EXPLAIN_DIALECT_UNSUPPORTED',
+            reason: '当前数据库类型暂未提供安全的 EXPLAIN 通道'
+          };
+      }
+    }
+
+    try {
+      const plan = await dataSource.query(explainSql);
+      return { ...base, explainSql, supported: true, plan };
+    } catch (error: any) {
+      const reason = error?.message ? String(error.message).split('\n')[0] : String(error);
+      return { ...base, explainSql, supported: false, reasonCode: 'EXPLAIN_FAILED', reason };
+    }
+  }
+
+  /** 资源指标：只取允许的只读指标，无权限/无等价物时逐项降级 */
+  async getResourceMetrics(connectionId: string, databaseName?: string): Promise<any> {
+    const dataSource = await this.connectionService.getActiveConnection(connectionId, databaseName);
+    const type = String(dataSource.options.type || '');
+    const info = getDialectInfo(type);
+    const service = this.getDatabaseService(type);
+    const dbName = databaseName || String((dataSource.options as any).database || '');
+    const metric = (value: any, supported: boolean, reason?: string, reasonCode?: string) => ({
+      value: supported ? value : null,
+      supported,
+      ...(supported ? {} : {
+        reasonCode: reasonCode || 'METRIC_UNAVAILABLE',
+        reason: reason || '当前数据库类型未提供该指标'
+      })
+    });
+    const firstNumber = (rows: any, keys: string[]): number => {
+      if (!Array.isArray(rows) || rows.length === 0) return 0;
+      const row = rows[0] || {};
+      for (const key of keys) {
+        if (row[key] !== undefined && row[key] !== null) return Number(row[key]) || 0;
+      }
+      const values = Object.values(row);
+      return Number(values[0]) || 0;
+    };
+
+    let databaseSizeBytes = metric(null, false, '数据库大小不可用', 'METRIC_DATABASE_SIZE_UNAVAILABLE');
+    try {
+      databaseSizeBytes = metric(Number(await service.getDatabaseSize(dataSource, dbName)) || 0, true);
+    } catch (error: any) {
+      databaseSizeBytes = metric(null, false, error?.message ? String(error.message).split('\n')[0] : String(error), 'METRIC_QUERY_FAILED');
+    }
+
+    let activeConnections = metric(null, false, '当前数据库类型未提供连接数指标', 'METRIC_ACTIVE_CONNECTIONS_UNSUPPORTED');
+    try {
+      let value: number | null = null;
+      switch (info.kind) {
+        case 'mysql': {
+          const rows = await dataSource.query("SHOW STATUS LIKE 'Threads_connected'");
+          const row = Array.isArray(rows) ? rows.find((item: any) => item?.Variable_name === 'Threads_connected') || rows[0] : null;
+          value = row ? Number(row.Value ?? row.value ?? Object.values(row)[0]) || 0 : 0;
+          break;
+        }
+        case 'postgres':
+        case 'cockroachdb':
+          value = firstNumber(await dataSource.query('SELECT COUNT(*) AS active FROM pg_stat_activity'), ['active']);
+          break;
+        case 'mssql':
+          value = firstNumber(await dataSource.query('SELECT COUNT(*) AS active FROM sys.dm_exec_sessions'), ['active']);
+          break;
+        case 'oracle':
+          value = firstNumber(await dataSource.query('SELECT COUNT(*) AS active FROM v$session'), ['active']);
+          break;
+        case 'clickhouse':
+          value = firstNumber(await dataSource.query('SELECT COUNT() AS active FROM system.processes'), ['active']);
+          break;
+        case 'mongodb': {
+          const nativeDb = (dataSource.driver as any)?.queryRunner?.databaseConnection?.db?.(dbName);
+          if (!nativeDb) throw new Error('无法获取 MongoDB 原生数据库句柄');
+          const status = await nativeDb.admin().serverStatus();
+          value = Number(status?.connections?.current) || 0;
+          break;
+        }
+      }
+      if (value !== null) activeConnections = metric(value, true);
+    } catch (error: any) {
+      activeConnections = metric(null, false, error?.message ? String(error.message).split('\n')[0] : String(error), 'METRIC_QUERY_FAILED');
+    }
+
+    const unavailable = '该指标需要数据库侧系统视图或额外权限，当前未提供';
+    return {
+      dialect: info.kind,
+      collectedAt: new Date().toISOString(),
+      activeConnections,
+      databaseSizeBytes,
+      diskUsedBytes: databaseSizeBytes,
+      cpuPercent: metric(null, false, unavailable, 'METRIC_SYSTEM_VIEW_REQUIRED'),
+      memoryUsedBytes: metric(null, false, unavailable, 'METRIC_SYSTEM_VIEW_REQUIRED'),
+      networkBytesPerSec: metric(null, false, unavailable, 'METRIC_SYSTEM_VIEW_REQUIRED'),
+      notes: ['指标来自当前服务进程可见的只读查询；不支持或未授权的项目会明确降级']
+    };
   }
 
   /**

@@ -56,6 +56,16 @@ export class OracleService extends BaseDatabaseService {
   }
 
   /**
+   * Oracle 分页导出的外层只投影真实列，不能把分页辅助列 RNUM 暴露到导出结果。
+   */
+  private buildExportPageQuery(tableName: string, columnNames: string[], offset: number, batchSize: number): string {
+    const projection = columnNames.length
+      ? columnNames.map((column) => this.quoteIdentifier(column)).join(', ')
+      : '*';
+    return `SELECT ${projection} FROM (SELECT a.*, ROWNUM rnum FROM (SELECT * FROM ${this.quoteIdentifier(tableName)}) a WHERE ROWNUM <= ${offset + batchSize}) WHERE rnum > ${offset}`;
+  }
+
+  /**
    * 获取Oracle数据库列表（用户schema）
    */
   async getDatabases(dataSource: DataSource): Promise<string[]> {
@@ -626,13 +636,13 @@ ALTER DATABASE OPEN;
       fs.writeFileSync(exportFile, header, 'utf8');
       
       // 分批处理数据，避免一次性加载大量数据到内存
-      const batchSize = options?.batchSize || 10000; // 每批处理10000行
+      const batchSize = this.getBatchSize(options); // 每批处理10000行
       let offset = 0;
       let hasMoreData = true;
       
       while (hasMoreData) {
         // 分批查询数据（Oracle 使用 ROWNUM 语法）
-        const query = `SELECT * FROM (SELECT a.*, ROWNUM rnum FROM (SELECT * FROM ${this.quoteIdentifier(tableName)}) a WHERE ROWNUM <= ${offset + batchSize}) WHERE rnum > ${offset}`;
+        const query = this.buildExportPageQuery(tableName, columnNames, offset, batchSize);
         const data = await this.dbQuery(dataSource, query);
         
         if (data.length === 0) {
@@ -715,13 +725,13 @@ ALTER DATABASE OPEN;
       fs.appendFileSync(exportFile, columnNames.map(name => `"${name}"`).join(',') + '\n', 'utf8');
       
       // 分批处理数据，避免一次性加载大量数据到内存
-      const batchSize = options?.batchSize || 10000; // 每批处理10000行
+      const batchSize = this.getBatchSize(options); // 每批处理10000行
       let offset = 0;
       let hasMoreData = true;
       
       while (hasMoreData) {
         // 分批查询数据（Oracle 使用 ROWNUM 语法）
-        const query = `SELECT * FROM (SELECT a.*, ROWNUM rnum FROM (SELECT * FROM ${this.quoteIdentifier(tableName)}) a WHERE ROWNUM <= ${offset + batchSize}) WHERE rnum > ${offset}`;
+        const query = this.buildExportPageQuery(tableName, columnNames, offset, batchSize);
         const data = await this.dbQuery(dataSource, query);
         
         if (data.length === 0) {
@@ -789,19 +799,20 @@ ALTER DATABASE OPEN;
       if (!fs.existsSync(exportPath)) fs.mkdirSync(exportPath, { recursive: true });
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
       const exportFile = path.join(exportPath, `${tableName}_data_${timestamp}.json`);
+      const columnNames = (await this.getColumns(dataSource, databaseName, tableName)).map((column) => column.name);
       
       // 写入 JSON 头部
       fs.writeFileSync(exportFile, '[\n', 'utf8');
       
       // 分批处理数据，避免一次性加载大量数据到内存
-      const batchSize = options?.batchSize || 10000; // 每批处理10000行
+      const batchSize = this.getBatchSize(options); // 每批处理10000行
       let offset = 0;
       let hasMoreData = true;
       let isFirstBatch = true;
       
       while (hasMoreData) {
         // 分批查询数据（Oracle 使用 ROWNUM 语法）
-        const query = `SELECT * FROM (SELECT a.*, ROWNUM rnum FROM (SELECT * FROM ${this.quoteIdentifier(tableName)}) a WHERE ROWNUM <= ${offset + batchSize}) WHERE rnum > ${offset}`;
+        const query = this.buildExportPageQuery(tableName, columnNames, offset, batchSize);
         const data = await this.dbQuery(dataSource, query);
         
         if (data.length === 0) {
@@ -815,7 +826,9 @@ ALTER DATABASE OPEN;
           if (!isFirstBatch || index > 0) {
             batchJson += ',\n';
           }
-          batchJson += JSON.stringify(row);
+          const cleanRow: any = {};
+          columnNames.forEach((column) => { cleanRow[column] = row[column]; });
+          batchJson += JSON.stringify(cleanRow);
         });
         
         // 追加写入文件
@@ -845,8 +858,14 @@ ALTER DATABASE OPEN;
   async exportTableDataToExcel(dataSource: DataSource, databaseName: string, tableName: string, options?: any): Promise<string> {
     try {
       return await this.writeTableDataToExcel(dataSource, databaseName, tableName, options, async (offset, batchSize) => {
-        const query = `SELECT * FROM (SELECT a.*, ROWNUM rnum FROM (SELECT * FROM ${this.quoteIdentifier(tableName)}) a WHERE ROWNUM <= ${offset + batchSize}) WHERE rnum > ${offset}`;
-        return await this.dbQuery(dataSource, query);
+        const columnNames = (await this.getColumns(dataSource, databaseName, tableName)).map((column) => column.name);
+        const query = this.buildExportPageQuery(tableName, columnNames, offset, batchSize);
+        const data = await this.dbQuery(dataSource, query);
+        return data.map((row) => {
+          const out: any = {};
+          columnNames.forEach((column) => { out[column] = row[column]; });
+          return out;
+        });
       });
     } catch (error) {
       console.error('Oracle导出表数据到Excel失败:', error);

@@ -522,7 +522,7 @@ export class SAPHANADatabaseService extends BaseDatabaseService {
         `-- 导出时间: ${new Date().toISOString()}\n\n`;
       fs.writeFileSync(exportFile, header, 'utf8');
 
-      const batchSize = options?.batchSize || 10000;
+      const batchSize = this.getBatchSize(options);
       let offset = 0;
       let hasMoreData = true;
 
@@ -593,7 +593,7 @@ export class SAPHANADatabaseService extends BaseDatabaseService {
       fs.writeFileSync(exportFile, bom);
       fs.appendFileSync(exportFile, columnNames.map(name => `"${name}"`).join(',') + '\n', 'utf8');
 
-      const batchSize = options?.batchSize || 10000;
+      const batchSize = this.getBatchSize(options);
       let offset = 0;
       let hasMoreData = true;
 
@@ -654,7 +654,7 @@ export class SAPHANADatabaseService extends BaseDatabaseService {
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
       const exportFile = path.join(exportPath, `${tableName}_data_${timestamp}.json`);
 
-      const batchSize = options?.batchSize || 10000;
+      const batchSize = this.getBatchSize(options);
       let offset = 0;
       let hasMoreData = true;
       let allData: any[] = [];
@@ -686,50 +686,11 @@ export class SAPHANADatabaseService extends BaseDatabaseService {
    */
   async exportTableDataToExcel(dataSource: DataSource, databaseName: string, tableName: string, options?: any): Promise<string> {
     try {
-      const exportPath = options?.path || path.join(__dirname, '..', '..', '..', 'data', 'exports');
-      if (!fs.existsSync(exportPath)) {
-        fs.mkdirSync(exportPath, { recursive: true });
-      }
-
-      const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const exportFile = path.join(exportPath, `${tableName}_data_${timestamp}.xlsx`);
-
-      const columns = await this.getColumns(dataSource, databaseName, tableName);
-      const columnNames = columns.map(column => column.name);
-
-      const batchSize = options?.batchSize || 10000;
-      let offset = 0;
-      let hasMoreData = true;
-      let allData: any[] = [];
-
-      while (hasMoreData) {
+      return await this.writeTableDataToExcel(dataSource, databaseName, tableName, options, async (offset, batchSize) => {
         const query = `SELECT * FROM ${this.quoteIdentifier(tableName)} LIMIT ${batchSize} OFFSET ${offset}`;
-        const data = await dataSource.query(query);
-
-        if (data.length === 0) {
-          hasMoreData = false;
-          break;
-        }
-
-        allData = allData.concat(data);
-        offset += batchSize;
-        this.reportExportProgress(options, data.length, `SAP HANA导出表数据到Excel进度: ${tableName} - 本批 ${data.length} 行`, 'scanning', true);
-      }
-
-      const ExcelJS = require('exceljs');
-      const workbook = new ExcelJS.Workbook();
-      const worksheet = workbook.addWorksheet(tableName);
-
-      worksheet.columns = columnNames.map(name => ({
-        header: name,
-        key: name
-      }));
-
-      worksheet.addRows(allData);
-
-      await workbook.xlsx.writeFile(exportFile);
-      return exportFile;
-    } catch (error) {
+        return await dataSource.query(query);
+      });
+    } catch (error: any) {
       console.error('SAP HANA导出表数据到Excel失败:', error);
       throw new Error(`导出表数据到Excel失败: ${error.message}`);
     }

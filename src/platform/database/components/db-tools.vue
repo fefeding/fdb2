@@ -478,7 +478,7 @@ import { modal } from '@/utils/modal';
 import { toast } from '@/utils/toast';
 import { saveTextFile } from '@/utils/download';
 
-const { t } = useI18n();
+const { t, te } = useI18n();
 
 const connectionService = new ConnectionService();
 
@@ -978,12 +978,45 @@ function showConnectionsList() {
 }
 
 // 数据库优化
+function maintenanceSupported(): boolean {
+  return ['mysql', 'postgresql', 'cockroachdb', 'sqlite'].includes(getDialect());
+}
+
+function hasMaintenanceFailure(data: any): boolean {
+  return data?.success === false || (
+    Array.isArray(data?.results) && data.results.some((item: any) => item?.success === false)
+  );
+}
+
+function finishMaintenance(operation: string, res: any): void {
+  if (hasMaintenanceFailure(res.data)) {
+    const firstError = res.data?.results?.find((item: any) => item?.success === false)?.error;
+    modal.error(firstError || t('dbTools.execFailed'));
+    addExecutionResult(operation, 'error', res.data);
+    return;
+  }
+  addExecutionResult(operation, 'success', res.data);
+}
+
+function warnUnsupportedMaintenance(operation: string): void {
+  const message = t('dbTools.maintenanceUnsupported', {
+    operation,
+    type: props.connection?.type || t('common.unknown')
+  });
+  modal.warning(message);
+  addExecutionResult(operation, 'error', { message });
+}
+
 async function optimizeDatabase() {
   const operation = t('dbTools.optimizeDatabase');
+  if (!maintenanceSupported()) {
+    warnUnsupportedMaintenance(operation);
+    return;
+  }
   try {
     const res = await databaseService.optimizeDatabase(props.connection?.id || '', props.database);
     if(res.ret === 0) {
-      addExecutionResult(operation, 'success', res.data);
+      finishMaintenance(operation, res);
     } else {
       modal.error(res.msg || t('dbTools.optimizeFailed'));
       addExecutionResult(operation, 'error', formatError(res));
@@ -997,10 +1030,14 @@ async function optimizeDatabase() {
 
 async function analyzeTables() {
   const operation = t('dbTools.analyzeTables');
+  if (!maintenanceSupported()) {
+    warnUnsupportedMaintenance(operation);
+    return;
+  }
   try {
     const res = await databaseService.analyzeTables(props.connection?.id || '', props.database);
     if(res.ret === 0) {
-      addExecutionResult(operation, 'success', res.data);
+      finishMaintenance(operation, res);
     } else {
       modal.error(res.msg || t('dbTools.analyzeFailed'));
       addExecutionResult(operation, 'error', formatError(res));
@@ -1014,10 +1051,14 @@ async function analyzeTables() {
 
 async function repairTables() {
   const operation = t('dbTools.repairTables');
+  if (!maintenanceSupported()) {
+    warnUnsupportedMaintenance(operation);
+    return;
+  }
   try {
     const res = await databaseService.repairTables(props.connection?.id || '', props.database);
     if(res.ret === 0) {
-      addExecutionResult(operation, 'success', res.data);
+      finishMaintenance(operation, res);
     } else {
       modal.error(res.msg || t('dbTools.repairFailed'));
       addExecutionResult(operation, 'error', formatError(res));
@@ -1173,54 +1214,91 @@ async function performImport() {
 async function runHealthCheck() {
   const operation = t('dbTools.healthCheck');
   const connectionId = props.connection?.id || '';
-  const results: any[] = [];
   if (!connectionId) {
     modal.warning(t('dbTools.selectConnectionFirst'));
     return;
   }
 
-  // 连通性：文档型不支持 SELECT 1，改用列库列表触发一次真实连接
+  let res: any;
   try {
-    const res = isDocumentDb(props.connection?.type)
-      ? await databaseService.getDatabases(connectionId)
-      : await databaseService.executeQuery(connectionId, 'SELECT 1 as status', props.database);
-    results.push({
-      name: t('dbTools.healthCheckConnection'),
-      status: res.ret === 0 ? 'healthy' : 'error',
-      message: res.ret === 0 ? t('dbTools.healthNormal') : (res.msg || t('dbTools.execFailed'))
-    });
-  } catch (e: any) {
-    results.push({ name: t('dbTools.healthCheckConnection'), status: 'error', message: e?.message || String(e) });
+    res = await databaseService.checkHealth(connectionId, props.database);
+  } catch (error: any) {
+    modal.error(error.msg || error.message || t('dbTools.execFailed'));
+    addExecutionResult(operation, 'error', formatError(error));
+    return;
+  }
+  if (res.ret !== 0) {
+    modal.error(res.msg || t('dbTools.execFailed'));
+    addExecutionResult(operation, 'error', formatError(res));
+    return;
   }
 
-  // 表/集合可访问性 + 索引数量：走方言 service，避免 MySQL 专有 information_schema
-  try {
-    const res = await databaseService.getTables(connectionId, props.database);
-    const tables = (res?.data || []) as any[];
-    results.push({
-      name: t('dbTools.healthCheckTableIntegrity'),
-      status: res.ret === 0 ? 'healthy' : 'error',
-      message: res.ret === 0 ? t('dbTools.tableCollectionCount', { n: tables.length }) : (res.msg || t('dbTools.execFailed'))
-    });
-    if (res.ret === 0 && tables.length > 0) {
-      try {
-        const info = await databaseService.getTableInfo(connectionId, props.database, tables[0].name);
-        const indexes = (info?.data?.indexes || []) as any[];
-        results.push({
-          name: t('dbTools.healthCheckIndexStatus'),
-          status: info.ret === 0 ? 'healthy' : 'error',
-          message: info.ret === 0 ? t('dbTools.indexCount', { n: indexes.length }) : (info.msg || t('dbTools.execFailed'))
-        });
-      } catch (e: any) {
-        results.push({ name: t('dbTools.healthCheckIndexStatus'), status: 'error', message: e?.message || String(e) });
-      }
+  const report = res.data || {};
+  const labelFor = (checkKey: string): string => {
+    switch (checkKey) {
+      case 'connectivity': return t('dbTools.healthCheckConnection');
+      case 'table_inventory': return t('dbTools.healthCheckTableInventory');
+      case 'index_stats': return t('dbTools.healthCheckIndexStats');
+      case 'index_validity': return t('dbTools.healthCheckIndexValidity');
+      case 'table_integrity': return t('dbTools.healthCheckTableIntegrity');
+      case 'unsupported': return t('dbTools.healthCheckUnsupported');
+      default: return checkKey;
     }
-  } catch (e: any) {
-    results.push({ name: t('dbTools.healthCheckTableIntegrity'), status: 'error', message: e?.message || String(e) });
+  };
+  const reasonText = (reason?: string, code?: string): string => {
+    if (code) {
+      const key = `monitor.reason.${code}`;
+      if (te(key)) return t(key);
+    }
+    return reason || t('monitor.reason.UNKNOWN');
+  };
+  const messageFor = (check: any): string => {
+    if (['error', 'unsupported', 'skipped'].includes(check.status)
+      && (check.detail?.reason || check.detail?.reasonCode)) {
+      return reasonText(check.detail.reason, check.detail.reasonCode);
+    }
+    switch (check.checkKey) {
+      case 'connectivity': return t('dbTools.healthNormal');
+      case 'table_inventory': return t('dbTools.tableCollectionCount', { n: check.detail?.tableCount ?? 0 });
+      case 'index_stats': {
+        const base = t('dbTools.indexCount', { n: check.detail?.indexCount ?? 0 });
+        return check.detail?.partial
+          ? `${base}；${t('dbTools.healthCheckPartial', { n: check.detail?.tableCount ?? 0, total: check.detail?.totalTableCount ?? 0 })}`
+          : base;
+      }
+      case 'index_validity': return t('dbTools.healthCheckInvalidIndexes', { n: check.detail?.invalidIndexes ?? 0 });
+      case 'table_integrity': return t('dbTools.healthCheckIntegrityOk');
+      default: return '';
+    }
+  };
+
+  const checkList = Array.isArray(report.checks) ? report.checks : [];
+  if (checkList.length === 0) {
+    modal.error(t('dbTools.execFailed'));
+    addExecutionResult(operation, 'error', { reason: '健康检查报告为空' });
+    return;
   }
 
-  const overall = results.some((r) => r.status === 'error') ? 'error' : 'success';
-  addExecutionResult(operation, overall, { checks: results });
+  const results = checkList.map((check: any) => ({
+    name: labelFor(check.checkKey),
+    status: check.status === 'healthy' ? 'healthy'
+      : check.status === 'unsupported' || check.status === 'skipped' ? 'unsupported' : 'error',
+    message: messageFor(check),
+    target: check.target
+  }));
+  const overall = results.some((item) => item.status === 'error')
+    ? 'error'
+    : results.some((item) => item.status === 'unsupported') ? 'info' : 'success';
+
+  addExecutionResult(operation, overall, {
+    dialect: report.dialect,
+    mode: report.mode,
+    integritySupported: report.integritySupported,
+    truncated: report.truncated,
+    durationMs: report.durationMs,
+    summary: report.summary,
+    checks: results
+  });
 }
 
 function showStatistics() {

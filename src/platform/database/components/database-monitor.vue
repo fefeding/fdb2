@@ -66,7 +66,11 @@
             <div class="status-title">{{ $t('monitor.activeQueries') }}</div>
             <div class="status-value">{{ connectionStatus?.activeQueries ?? '—' }}</div>
             <div class="status-detail">
-              {{ connectionStatus?.activeQueries != null ? $t('monitor.totalQueries', { n: connectionStatus.totalQueries || 0 }) : $t('monitor.noMetricData') }}
+              {{ connectionStatus?.activeQueries != null
+                ? (connectionStatus.totalQueries != null
+                  ? $t('monitor.totalQueries', { n: connectionStatus.totalQueries })
+                  : $t('monitor.noMetricData'))
+                : $t('monitor.noMetricData') }}
             </div>
           </div>
         </div>
@@ -126,7 +130,11 @@
         </div>
         
         <div class="queries-table-wrapper">
-          <table class="queries-table" v-if="slowQueries.length > 0">
+          <div class="query-error" v-if="slowQueryError">
+            <i class="bi bi-exclamation-triangle"></i>
+            <span>{{ slowQueryError }}</span>
+          </div>
+          <table class="queries-table" v-else-if="slowQueries.length > 0">
             <thead>
               <tr>
                 <th>{{ $t('monitor.thTime') }}</th>
@@ -140,13 +148,17 @@
               <tr v-for="query in slowQueries" :key="query.id">
                 <td>{{ formatTime(query.timestamp) }}</td>
                 <td>
-                  <span class="execution-time" :class="getExecutionTimeClass(query.executionTime)">
-                    {{ query.executionTime }}ms
+                  <span class="execution-time" :class="getExecutionTimeClass(query.durationMs)">
+                    {{ query.durationMs != null ? query.durationMs + 'ms' : '—' }}
+                  </span>
+                  <span v-if="query.success === false" class="query-failed" :title="query.errorMessage">
+                    <i class="bi bi-exclamation-circle"></i>
+                    {{ $t('monitor.failed') }}
                   </span>
                 </td>
                 <td>
-                  <span class="query-type" :class="query.type.toLowerCase()">
-                    {{ query.type }}
+                  <span class="query-type" :class="String(query.type || 'other').toLowerCase()">
+                    {{ queryTypeText(query.type) }}
                   </span>
                 </td>
                 <td class="query-sql" :title="query.sql">
@@ -175,8 +187,34 @@
         <div class="section-header">
           <h3>{{ $t('monitor.resourceUsage') }}</h3>
         </div>
-        
-        <div class="resources-empty">
+
+        <div v-if="resourceError" class="resources-empty resource-error">
+          <i class="bi bi-exclamation-triangle"></i>
+          <span>{{ resourceError }}</span>
+        </div>
+
+        <div v-else-if="hasResourceData" class="resources-grid">
+          <div class="resource-item">
+            <div class="resource-label">{{ $t('monitor.activeQueries') }}</div>
+            <div class="resource-value">
+              <span>{{ resourceDisplay.activeConnections }}</span>
+            </div>
+          </div>
+          <div class="resource-item">
+            <div class="resource-label">{{ $t('monitor.storageUsage') }}</div>
+            <div class="resource-value">
+              <span>{{ resourceDisplay.databaseSize }}</span>
+            </div>
+          </div>
+          <div v-for="item in resourceNotes" :key="item" class="resource-item">
+            <div class="resource-label">{{ $t('monitor.noMetricData') }}</div>
+            <div class="resource-value">
+              <span>{{ item }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div v-else class="resources-empty">
           <i class="bi bi-info-circle"></i>
           <span>{{ $t('monitor.resourcesUnavailable') }}</span>
         </div>
@@ -199,8 +237,9 @@ import { ConnectionService, DatabaseService } from '@/service/database';
 import type { ConnectionEntity } from '@/typings/database';
 import * as echarts from 'echarts';
 import { chartTheme, onThemeChange } from '../utils/theme';
+import { modal } from '@/utils/modal';
 
-const { t } = useI18n();
+const { t, te, locale } = useI18n();
 
 const connectionService = new ConnectionService();
 const databaseService = new DatabaseService();
@@ -217,7 +256,10 @@ const selectedConnection = ref('');
 const connections = ref<ConnectionEntity[]>([]);
 const connectionStatus = ref<any>(null);
 const slowQueries = ref<any[]>([]);
+const resourceMetrics = ref<any>(null);
 const dbMetrics = ref<DatabaseMetric[]>([]);
+const slowQueryError = ref('');
+const resourceError = ref('');
 
 const isRefreshing = ref(false);
 const autoRefresh = ref(true);
@@ -283,6 +325,61 @@ async function loadConnections() {
   }
 }
 
+function reasonText(reason?: string, code?: string): string {
+  if (code) {
+    const key = `monitor.reason.${code}`;
+    if (te(key)) return t(key);
+  }
+  return reason || t('monitor.reason.UNKNOWN');
+}
+
+function queryTypeText(type?: string): string {
+  const key = `monitor.queryType.${String(type || 'other').toLowerCase()}`;
+  return te(key) ? t(key) : String(type || t('monitor.queryType.other'));
+}
+
+const resourceDisplay = computed(() => {
+  const metrics = resourceMetrics.value;
+  const active = metrics?.activeConnections;
+  const size = metrics?.databaseSizeBytes;
+  return {
+    activeConnections: active?.supported
+      ? String(active.value ?? 0)
+      : (active?.reason || active?.reasonCode
+        ? t('monitor.metricUnavailable', {
+          name: t('monitor.activeQueries'),
+          reason: reasonText(active.reason, active.reasonCode)
+        })
+        : '—'),
+    databaseSize: size?.supported
+      ? formatBytes(size.value)
+      : (size?.reason || size?.reasonCode
+        ? t('monitor.metricUnavailable', {
+          name: t('monitor.storageUsage'),
+          reason: reasonText(size.reason, size.reasonCode)
+        })
+        : '—')
+  };
+});
+
+const resourceNotes = computed(() => {
+  const metrics = resourceMetrics.value;
+  if (!metrics) return [];
+  return [metrics.cpuPercent, metrics.memoryUsedBytes, metrics.networkBytesPerSec]
+    .filter((item: any) => item && !item.supported && (item.reason || item.reasonCode))
+    .map((item: any) => reasonText(item.reason, item.reasonCode))
+    .slice(0, 3);
+});
+
+const hasResourceData = computed(() => {
+  const metrics = resourceMetrics.value;
+  return !!(metrics && (
+    metrics.activeConnections?.supported
+    || metrics.databaseSizeBytes?.supported
+    || resourceNotes.value.length > 0
+  ));
+});
+
 function unwrapResponse(response: any): any {
   return (response as any)?.data ?? response;
 }
@@ -295,13 +392,21 @@ async function loadMonitorData() {
   try {
     const connectionId = String(selectedConnection.value);
     const connection = connections.value.find((item) => String(item.id) === connectionId);
-    // 后端没有实时响应速度/活跃查询接口，不编造指标
     connectionStatus.value = {
       status: connection?.enabled === false ? 'offline' : 'online',
-      uptime: '-'
+      uptime: '-',
+      activeQueries: null,
+      responseTime: null
     };
-    // 后端没有慢查询采集接口，保持空列表并展示空状态
-    slowQueries.value = [];
+    try {
+      const slow = unwrapResponse(await databaseService.getSlowQueries(connectionId, 2000, 50));
+      slowQueries.value = Array.isArray(slow) ? slow : [];
+      slowQueryError.value = '';
+    } catch (error: any) {
+      console.warn('获取慢查询记录失败:', error);
+      slowQueries.value = [];
+      slowQueryError.value = error?.msg || error?.message || t('monitor.slowQueryLoadFailed');
+    }
 
     const databasesResponse = await databaseService.getDatabases(connectionId);
     const databasesData = unwrapResponse(databasesResponse);
@@ -311,6 +416,19 @@ async function loadMonitorData() {
       .map((item: any) => (typeof item === 'string' ? item : item?.name))
       .filter(Boolean)
       .slice(0, 10);
+
+    try {
+      const resource = unwrapResponse(await databaseService.getResourceMetrics(connectionId, databaseNames[0]));
+      resourceMetrics.value = resource || null;
+      resourceError.value = '';
+      if (resource?.activeConnections?.supported) {
+        connectionStatus.value.activeQueries = resource.activeConnections.value;
+      }
+    } catch (error: any) {
+      console.warn('获取资源指标失败:', error);
+      resourceMetrics.value = null;
+      resourceError.value = error?.msg || error?.message || t('monitor.resourceLoadFailed');
+    }
 
     const metrics = await Promise.all(databaseNames.map(async (name: string) => {
       let tableCount = 0;
@@ -566,13 +684,35 @@ function updateConnectionsChart() {
   connectionsChartInstance.value.setOption(option, true);
 }
 
-function clearSlowQueries() {
-  slowQueries.value = [];
+async function clearSlowQueries() {
+  const connectionId = String(selectedConnection.value || '');
+  if (!connectionId) return;
+  try {
+    await databaseService.clearSlowQueries(connectionId);
+    slowQueries.value = [];
+  } catch (error: any) {
+    modal.error(error.msg || error.message || t('monitor.clearFailed'));
+  }
 }
 
-function analyzeQuery(query: any) {
-  console.log('分析查询:', query);
-  // 这里可以打开查询分析对话框
+async function analyzeQuery(query: any) {
+  const connectionId = String(selectedConnection.value || '');
+  if (!connectionId) return;
+  try {
+    const result = unwrapResponse(await databaseService.explainQuery(connectionId, query.sql, query.database));
+    if (!result?.supported) {
+      await modal.info(result?.reasonCode || result?.reason
+        ? reasonText(result.reason, result.reasonCode)
+        : t('monitor.explainUnsupported'));
+      return;
+    }
+    const planText = typeof result.plan === 'string'
+      ? result.plan
+      : JSON.stringify(result.plan, null, 2);
+    await modal.info(`${t('monitor.explainTitle')}\n${result.explainSql || query.sql}\n\n${planText || t('monitor.noMetricData')}`);
+  } catch (error: any) {
+    modal.error(error.msg || error.message || t('monitor.explainFailed'));
+  }
 }
 
 function getStatusIcon(status?: string): string {
@@ -608,11 +748,12 @@ function formatBytes(bytes?: number): string {
   return Math.round(bytes / Math.pow(1024, i) * 100) / 100 + ' ' + sizes[i];
 }
 
-function formatTime(timestamp: Date): string {
-  return new Date(timestamp).toLocaleString('zh-CN');
+function formatTime(timestamp: string | number | Date): string {
+  return new Date(timestamp).toLocaleString(locale.value);
 }
 
-function getExecutionTimeClass(time: number): string {
+function getExecutionTimeClass(time?: number): string {
+  if (typeof time !== 'number' || !Number.isFinite(time)) return 'good';
   if (time < 1000) return 'good';
   if (time < 2000) return 'warning';
   return 'critical';
@@ -981,9 +1122,32 @@ onUnmounted(() => {
 }
 
 .query-type.select { background: #3b82f6; }
+.query-type.write { background: #f59e0b; }
+.query-type.ddl { background: #8b5cf6; }
+.query-type.other { background: var(--db-gray-dark); }
 .query-type.insert { background: #10b981; }
 .query-type.update { background: #f59e0b; }
 .query-type.delete { background: #ef4444; }
+
+.query-error,
+.query-failed,
+.resource-error {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: #ef4444;
+  font-size: 0.875rem;
+}
+
+.query-error {
+  padding: 2rem 1rem;
+  justify-content: center;
+}
+
+.query-failed {
+  margin-left: 0.5rem;
+  font-size: 0.75rem;
+}
 
 .query-sql {
   max-width: 300px;

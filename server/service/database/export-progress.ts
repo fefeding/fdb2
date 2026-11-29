@@ -32,22 +32,39 @@ interface ExportJobRoute {
 const jobs = new Map<string, ExportProgressInfo>();
 const routes = new Map<string, ExportJobRoute>();
 const JOB_TTL_MS = 30 * 60 * 1000;
+/** 大表导出可能超过 30 分钟；运行中的任务不能被 TTL/容量清理误删。 */
+const RUNNING_JOB_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_JOBS = 200;
+const HEARTBEAT_INTERVAL_MS = 5000;
 
 function pruneExpired(now: number): void {
   for (const [id, job] of jobs) {
-    if (now - job.updatedAt > JOB_TTL_MS) jobs.delete(id);
+    const ttl = job.status === 'running' ? RUNNING_JOB_TTL_MS : JOB_TTL_MS;
+    if (now - job.updatedAt > ttl) jobs.delete(id);
   }
   for (const [id, route] of routes) {
-    if (now - route.createdAt > JOB_TTL_MS || !jobs.has(id)) routes.delete(id);
+    if (now - route.createdAt > RUNNING_JOB_TTL_MS || !jobs.has(id)) routes.delete(id);
   }
   if (jobs.size > MAX_JOBS) {
     const sorted = [...jobs.values()].sort((a, b) => a.updatedAt - b.updatedAt);
-    for (const job of sorted.slice(0, jobs.size - MAX_JOBS)) {
+    const removable = sorted.filter((job) => job.status !== 'running');
+    for (const job of removable.slice(0, jobs.size - MAX_JOBS)) {
       jobs.delete(job.jobId);
       routes.delete(job.jobId);
     }
   }
+}
+
+/** 写盘阶段由调用方在 finally 中停止；心跳只刷新 updatedAt，不虚增行数。 */
+export function startExportHeartbeat(jobId: string | undefined, phase = 'writing'): () => void {
+  if (!jobId) return () => undefined;
+  const timer = setInterval(() => {
+    const job = jobs.get(jobId);
+    if (job && job.status === 'running') job.updatedAt = Date.now();
+    else clearInterval(timer);
+  }, HEARTBEAT_INTERVAL_MS);
+  (timer as any).unref?.();
+  return () => clearInterval(timer);
 }
 
 export function startExportJob(jobId?: string): void {

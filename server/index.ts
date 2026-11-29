@@ -23,6 +23,61 @@ const REMOTE_PROXY_HEADER = 'x-db-tool-proxy';
 const REMOTE_CHAIN_HEADER = 'x-db-tool-proxy-chain';
 const MAX_PROXY_HOPS = 5;
 
+/** 通用路由参数闸门：只有非空字符串能作为 id/库名/表名进入服务层。 */
+function requireStringParam(value: any, name: string): string {
+  if (typeof value !== 'string' || value.trim() === '') throw Error(`Missing parameter: ${name}`);
+  return value;
+}
+
+const REQUIRED_STRING_PARAMS: Record<string, string[]> = {
+  '/api/database/executeQuery': ['id', 'sql'],
+  '/api/database/getSlowQueries': ['id'],
+  '/api/database/clearSlowQueries': ['id'],
+  '/api/database/explainQuery': ['id', 'sql'],
+  '/api/database/getResourceMetrics': ['id'],
+  '/api/database/checkHealth': ['id', 'databaseName'],
+  '/api/database/getDatabases': ['id'],
+  '/api/database/getDatabaseInfo': ['id', 'database'],
+  '/api/database/getTables': ['id', 'database'],
+  '/api/database/getTableInfo': ['id', 'database', 'table'],
+  '/api/database/getIndexes': ['id', 'database', 'table'],
+  '/api/database/createIndex': ['id', 'database', 'table'],
+  '/api/database/dropIndex': ['id', 'database', 'table', 'indexName'],
+  '/api/database/aggregate': ['id', 'database', 'table'],
+  '/api/database/getTableData': ['id', 'database', 'table'],
+  '/api/database/insertData': ['id', 'database', 'table'],
+  '/api/database/updateData': ['id', 'database', 'table'],
+  '/api/database/deleteData': ['id', 'database', 'table'],
+  '/api/database/importData': ['id', 'database', 'table'],
+  '/api/database/exportTableData': ['id', 'database', 'table'],
+  '/api/database/exportTableDataToSQL': ['id', 'database', 'table'],
+  '/api/database/exportTableDataToCSV': ['id', 'database', 'table'],
+  '/api/database/exportTableDataToJSON': ['id', 'database', 'table'],
+  '/api/database/exportTableDataToExcel': ['id', 'database', 'table'],
+  '/api/database/getExportProgress': ['jobId'],
+  '/api/database/createDatabase': ['id', 'databaseName'],
+  '/api/database/dropDatabase': ['id', 'databaseName'],
+  '/api/database/restore': ['id', 'databaseName', 'filePath'],
+  '/api/database/backup': ['id', 'databaseName'],
+  '/api/database/optimize': ['id', 'databaseName'],
+  '/api/database/analyze': ['id', 'databaseName'],
+  '/api/database/repair': ['id', 'databaseName'],
+  '/api/database/getViews': ['id', 'database'],
+  '/api/database/getViewDefinition': ['id', 'database', 'viewName'],
+  '/api/database/createView': ['id', 'database', 'viewName', 'definition'],
+  '/api/database/dropView': ['id', 'database', 'viewName'],
+  '/api/database/getProcedures': ['id', 'database'],
+  '/api/database/getProcedureDefinition': ['id', 'database', 'procedureName']
+};
+
+function validateStringParams(pathname: string, body: any): void {
+  for (const name of REQUIRED_STRING_PARAMS[pathname] || []) {
+    requireStringParam(body?.[name], name);
+  }
+  // 可选库名一旦提供也必须是字符串，避免对象被拼进 SQL/代理路径。
+  if (body?.database !== undefined && body.database !== null) requireStringParam(body.database, 'database');
+}
+
 // 永不转发的路由：只作用于本地连接配置（无远程对应物或需要本地语义）
 const LOCAL_ONLY_ROUTES = new Set<string>([
   '/api/database/getConnection',
@@ -82,6 +137,10 @@ export function extractConnId(pathname: string, body: any): string | undefined {
   // health 路径允许 body 为空：复合 id 必须在路径段中可读；有 body.id 时仍保持旧优先级。
   if (pathname.startsWith('/api/database/health/') && body && typeof body.id === 'string') return body.id;
   if (pathname.startsWith('/api/database/health/')) {
+    const parts = pathname.split('/').filter(Boolean);
+    return parts[3];
+  }
+  if (pathname.startsWith('/api/database/checkHealth/')) {
     const parts = pathname.split('/').filter(Boolean);
     return parts[3];
   }
@@ -180,7 +239,7 @@ function postRemoteByNodeHttp(
         port: target.port || (target.protocol === 'https:' ? 443 : 80),
         path: (target.pathname || '/') + (target.search || ''),
         method: 'POST',
-        headers: { ...headers, 'Content-Length': payload.length }
+        headers: { 'Content-Type': 'application/json', ...headers, 'Content-Length': payload.length }
       },
       (res) => {
         let raw = '';
@@ -231,9 +290,27 @@ export function buildRemoteHeaders(
   return headers;
 }
 
+/** URL 归一化：忽略协议/主机大小写、默认端口与 localhost/127.0.0.1 别名，专用于环路判定。 */
+export function normalizeProxyBase(base: string): string {
+  try {
+    const url = new URL(String(base || ''));
+    const hostname = url.hostname.toLowerCase();
+    const loopback = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(hostname);
+    const host = loopback ? 'loopback' : hostname;
+    const defaultPort = (url.protocol === 'https:' && url.port === '443')
+      || (url.protocol === 'http:' && url.port === '80');
+    const port = url.port && !defaultPort ? `:${url.port}` : '';
+    const pathname = url.pathname.replace(/\/+$/, '');
+    return `${url.protocol.toLowerCase()}//${host}${port}${pathname}`;
+  } catch {
+    return String(base || '').replace(/\/+$/, '');
+  }
+}
+
 /** 纯判断：base 是否已出现在链路中（用于阻止代理互指导致的递归） */
 export function hasProxyLoop(base: string, chain: string[]): boolean {
-  return !!base && chain.includes(base);
+  const key = normalizeProxyBase(base);
+  return !!key && chain.some((item) => normalizeProxyBase(item) === key);
 }
 
 /** 纯判断：链路深度是否已达到 5 跳上限（当前 URL 尚未加入 chain） */
@@ -497,6 +574,13 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       }
     }
 
+    validateStringParams(pathname, body);
+    if (pathname.startsWith('/api/database/checkHealth/')) {
+      const parts = pathname.split('/').filter(Boolean);
+      requireStringParam(parts[3], 'id');
+      requireStringParam(parts[4], 'databaseName');
+    }
+
     // 网关模式：合并远程服务暴露的连接
     if (pathname === '/api/database/getConnections') {
       // 请求本身来自代理时不再二次合并，避免远程地址指向自身(或互指)造成无限递归
@@ -683,8 +767,40 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       const { id, sql, database } = body;
       if (!id || !sql) throw Error('Missing parameters: id, sql');
       if (!sql.trim()) throw Error('SQL语句不能为空');
-      const result = await databaseService.executeQuery(id, sql, database);
+      const result = await databaseService.executeQuery(id, sql, database, 'editor');
       return result;
+    }
+
+    // /api/database/getSlowQueries —— 本进程采集的慢查询（仅本地、仅指定连接）
+    if (pathname === '/api/database/getSlowQueries') {
+      if (!isTrustedLocalRequest(headers)) throw Error('Forbidden origin');
+      const { id, minDurationMs = 2000, limit = 50 } = body;
+      if (!id) throw Error('Missing parameter: id');
+      return databaseService.getSlowQueries(id, Number(minDurationMs), Number(limit));
+    }
+
+    // /api/database/clearSlowQueries
+    if (pathname === '/api/database/clearSlowQueries') {
+      if (!isTrustedLocalRequest(headers)) throw Error('Forbidden origin');
+      const { id } = body;
+      if (!id) throw Error('Missing parameter: id');
+      return { cleared: databaseService.clearSlowQueries(id) };
+    }
+
+    // /api/database/explainQuery —— 只读执行计划
+    if (pathname === '/api/database/explainQuery') {
+      if (!isTrustedLocalRequest(headers)) throw Error('Forbidden origin');
+      const { id, sql, database } = body;
+      if (!id || !sql) throw Error('Missing parameters: id, sql');
+      return await databaseService.explainQuery(id, sql, database);
+    }
+
+    // /api/database/getResourceMetrics —— 只读资源指标（逐项降级）
+    if (pathname === '/api/database/getResourceMetrics') {
+      if (!isTrustedLocalRequest(headers)) throw Error('Forbidden origin');
+      const { id, database } = body;
+      if (!id) throw Error('Missing parameter: id');
+      return await databaseService.getResourceMetrics(id, database);
     }
 
     // /api/database/closeConnection
@@ -844,6 +960,16 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       if (!id || !databaseName) throw Error('Missing parameters: id, databaseName');
       const results = await databaseService.repairTables(id, databaseName);
       return { success: true, results };
+    }
+
+    // /api/database/checkHealth —— 只读健康检查（完整性/索引有效性/明确降级）
+    // 同时接受 POST body 与 /checkHealth/:id/:database 路径，和旧 health 路由风格保持一致。
+    if (pathname === '/api/database/checkHealth' || pathname.startsWith('/api/database/checkHealth/')) {
+      const parts = pathname.split('/').filter(Boolean);
+      const id = extractConnId(pathname, body);
+      const databaseName = body?.databaseName || body?.database || parts[4];
+      if (!id || !databaseName) throw Error('Missing parameters: id, databaseName');
+      return await databaseService.checkDatabaseHealth(id, databaseName);
     }
 
     // /api/database/exportTableData

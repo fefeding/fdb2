@@ -5,12 +5,13 @@
  *   建连 -> getDatabases -> getTables -> 建表 -> getColumns -> 插入 -> 查数据
  *   -> 改表/校验 -> 导出schema -> 删表
  *
- * 关系型（postgres/cockroachdb/oracle/mssql/sqlite）走 DDL spec 建表/改表 + SQL 查询；
+ * 关系型（postgres/cockroachdb/oracle/mssql/sqlite/clickhouse）走 DDL spec 建表/改表 + SQL 查询；
  * MongoDB 走服务自身的集合方法（文档库无 SQL DDL）。
  *
  * 用法:
  *   DB_TOOL_DATA_DIR=/tmp/dbtool-verify node scripts/verify-db-support.cjs [type ...]
- *   type ∈ postgres cockroachdb oracle mssql mongodb sqlite
+ *   type ∈ postgres cockroachdb oracle mssql mongodb clickhouse sqlite
+ *   VERIFY_SKIP_TYPES=clickhouse 可从默认列表跳过指定类型（无数据库服务的环境使用）
  */
 'use strict';
 
@@ -37,6 +38,9 @@ const CONN = {
 
 const TABLE = 'verify_tbl';
 
+let passCount = 0;
+let failCount = 0;
+
 function specBase() {
   return {
     name: TABLE, comment: 'verify table',
@@ -57,8 +61,9 @@ function specAltered() {
 function step(name, fn) {
   return Promise.resolve()
     .then(fn)
-    .then(r => { console.log(`  [PASS] ${name}`); return r; })
+    .then(r => { passCount += 1; console.log(`  [PASS] ${name}`); return r; })
     .catch(e => {
+      failCount += 1;
       const msg = e && e.message ? e.message.split('\n')[0] : String(e);
       console.log(`  [FAIL] ${name} -> ${msg}`);
       return { __error: msg };
@@ -67,7 +72,7 @@ function step(name, fn) {
 
 async function runType(type) {
   const cfg = CONN[type];
-  if (!cfg) { console.log(`未知类型: ${type}`); return; }
+  if (!cfg) { failCount += 1; console.log(`未知类型: ${type}`); return; }
   const isMongo = type === 'mongodb';
   console.log(`\n==================== ${type} ====================`);
   const connService = new ConnectionService();
@@ -99,6 +104,37 @@ async function runType(type) {
     const list = await dispatcher.getTables(id, db);
     if (!Array.isArray(list)) throw new Error('返回非数组');
     return list;
+  });
+
+  await step('checkDatabaseHealth', async () => {
+    const report = await dispatcher.checkDatabaseHealth(id, db);
+    if (!report || !Array.isArray(report.checks) || report.checks.length === 0) {
+      throw new Error('健康检查报告为空');
+    }
+    const connectivity = report.checks.find(c => c.checkKey === 'connectivity');
+    if (!connectivity || connectivity.status !== 'healthy') {
+      throw new Error('健康检查连通性失败: ' + (connectivity?.detail?.reason || 'unknown'));
+    }
+    if (Number(report.summary?.error || 0) > 0) {
+      const failed = report.checks.filter(c => c.status === 'error').map(c => c.checkKey).join(', ');
+      throw new Error('健康检查存在失败项: ' + failed);
+    }
+    return { dialect: report.dialect, mode: report.mode, summary: report.summary };
+  });
+
+  await step('explainQuery', async () => {
+    const result = await dispatcher.explainQuery(id, 'SELECT 1', db);
+    if (!result || typeof result.supported !== 'boolean') throw new Error('执行计划返回结构无效');
+    if (result.supported && !result.explainSql) throw new Error('支持执行计划但未返回实际语句');
+    return { dialect: result.dialect, supported: result.supported, reason: result.reason };
+  });
+
+  await step('getResourceMetrics', async () => {
+    const metrics = await dispatcher.getResourceMetrics(id, db);
+    if (!metrics || !metrics.activeConnections || !metrics.databaseSizeBytes) {
+      throw new Error('资源指标返回结构无效');
+    }
+    return { dialect: metrics.dialect, active: metrics.activeConnections.supported, size: metrics.databaseSizeBytes.supported };
   });
 
   // 清理残留
@@ -138,6 +174,54 @@ async function runType(type) {
       const s = await dispatcher.exportSchema(id, db);
       if (!s || !s.trim()) throw new Error('schema 为空');
       return s;
+    });
+    const IDX_NAME = 'idx_verify_name';
+    const IDX_KEYS = { name: 1 };
+
+    await step('createIndex', async () => {
+      const { ds, base } = await baseOf(db);
+      const name = await base.createIndex(ds, db, TABLE, IDX_KEYS, { name: IDX_NAME });
+      if (name !== IDX_NAME) throw new Error('createIndex 返回索引名不符: ' + name);
+      return name;
+    });
+    await step('getIndexes(建索引后)', async () => {
+      const { ds, base } = await baseOf(db);
+      const indexes = await base.getIndexes(ds, db, TABLE);
+      const idx = indexes.find(i => i.name === IDX_NAME);
+      if (!idx) throw new Error('未找到索引 ' + IDX_NAME);
+      if (!Array.isArray(idx.columns) || !idx.columns.includes('name')) {
+        throw new Error('索引列不符: ' + JSON.stringify(idx.columns));
+      }
+      return indexes;
+    });
+    await step('createIndex(重复创建幂等)', async () => {
+      const { ds, base } = await baseOf(db);
+      const name = await base.createIndex(ds, db, TABLE, IDX_KEYS, { name: IDX_NAME });
+      if (name !== IDX_NAME) throw new Error('重复创建返回的索引名变化: ' + name);
+      const indexes = await base.getIndexes(ds, db, TABLE);
+      const dup = indexes.filter(i => i.name === IDX_NAME);
+      if (dup.length !== 1) throw new Error('重复创建后出现重复索引: ' + dup.length);
+      return indexes;
+    });
+    await step('aggregate($match/$group)', async () => {
+      const { ds, base } = await baseOf(db);
+      const rows = await base.aggregate(ds, db, TABLE, [
+        { $match: { age: { $gt: 25 } } },
+        { $group: { _id: null, count: { $sum: 1 }, totalAge: { $sum: '$age' } } }
+      ]);
+      if (!Array.isArray(rows) || rows.length !== 1) throw new Error('聚合结果行数不符: ' + JSON.stringify(rows));
+      if (rows[0].count !== 1 || rows[0].totalAge !== 30) {
+        throw new Error('$match/$group 结果不符: ' + JSON.stringify(rows[0]));
+      }
+      return rows;
+    });
+    await step('dropIndex', async () => {
+      const { ds, base } = await baseOf(db);
+      await base.dropIndex(ds, db, TABLE, IDX_NAME);
+      const indexes = await base.getIndexes(ds, db, TABLE);
+      if (indexes.some(i => i.name === IDX_NAME)) throw new Error('索引未删除: ' + IDX_NAME);
+      if (!indexes.some(i => i.name === '_id_')) throw new Error('默认 _id_ 索引被误删');
+      return indexes;
     });
     await step('dropTable(清理)', async () => {
       const { ds, base } = await baseOf(db);
@@ -231,9 +315,11 @@ async function runType(type) {
 
 (async () => {
   const args = process.argv.slice(2);
-  const types = args.length ? args : ['postgres', 'cockroachdb', 'oracle', 'mssql', 'mongodb', 'sqlite'];
+  const DEFAULT_TYPES = ['postgres', 'cockroachdb', 'oracle', 'mssql', 'mongodb', 'clickhouse', 'sqlite'];
+  const skipTypes = new Set((process.env.VERIFY_SKIP_TYPES || '').split(',').map(s => s.trim()).filter(Boolean));
+  const types = args.length ? args : DEFAULT_TYPES.filter(t => !skipTypes.has(t));
   console.log('数据目录:', dataDir);
   for (const t of types) { await runType(t); }
-  console.log('\n==================== 完成 ====================');
-  process.exit(0);
+  console.log(`\n==================== 完成: ${passCount} PASS, ${failCount} FAIL ====================`);
+  process.exit(failCount ? 1 : 0);
 })().catch(e => { console.error('harness 崩溃:', e); process.exit(1); });

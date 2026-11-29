@@ -181,6 +181,8 @@ const DIALECTS: Record<string, Partial<DialectInfo> & { type: string }> = {
     type: 'sap',
     label: 'SAP HANA',
     defaultPort: 39013,
+    // 可选驱动 @sap/hana-client 未随默认依赖安装，且本仓库未做端到端验证。
+    experimental: true,
     features: {
       supportSchemas: true,
       supportProcedures: true,
@@ -302,6 +304,24 @@ function resolveServiceClass(type: string): string {
     case 'sap': return 'SAPHANADatabaseService';
     case 'clickhouse': return 'ClickHouseService';
     default: return 'MySQLService';
+  }
+}
+
+/** 健康检查能力：integrity=只读完整性检查；index-only=仅索引有效性；unsupported=明确降级 */
+export type HealthCheckMode = 'integrity' | 'index-only' | 'unsupported';
+
+export function getHealthCheckMode(kind: DialectKind | string): HealthCheckMode {
+  switch (kind) {
+    case 'mysql':
+    case 'sqlite':
+    case 'mssql':
+    case 'mongodb':
+      return 'integrity';
+    case 'postgres':
+    case 'cockroachdb':
+      return 'index-only';
+    default:
+      return 'unsupported';
   }
 }
 

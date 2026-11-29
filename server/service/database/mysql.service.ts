@@ -42,7 +42,7 @@ export class MySQLService extends BaseDatabaseService {
       fs.writeFileSync(exportFile, '\ufeff' + header, 'utf8');
       
       // 分批处理数据
-      const batchSize = options?.batchSize || 10000;
+      const batchSize = this.getBatchSize(options);
       let offset = 0;
       let hasMoreData = true;
       
@@ -112,7 +112,7 @@ export class MySQLService extends BaseDatabaseService {
       const columnNames = columns.map(column => column.name);
       
       // 分批处理数据，生成 JSON 数组
-      const batchSize = options?.batchSize || 10000;
+      const batchSize = this.getBatchSize(options);
       let offset = 0;
       let hasMoreData = true;
       let isFirstBatch = true;
@@ -666,7 +666,7 @@ export class MySQLService extends BaseDatabaseService {
       fs.writeFileSync(exportFile, header, 'utf8');
       
       // 分批处理数据，避免一次性加载大量数据到内存
-      const batchSize = options?.batchSize || 10000; // 每批处理10000行
+      const batchSize = this.getBatchSize(options); // 每批处理10000行
       let offset = 0;
       let hasMoreData = true;
       

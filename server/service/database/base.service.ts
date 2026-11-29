@@ -8,7 +8,7 @@ import {
   IndexEntity,
   ForeignKeyEntity
 } from '../../model/database.entity';
-import { reportExportRows, addExportRows } from './export-progress';
+import { reportExportRows, addExportRows, startExportHeartbeat } from './export-progress';
 
 /**
  * 数据库服务基础类
@@ -439,6 +439,19 @@ export abstract class BaseDatabaseService {
     else reportExportRows(options?.jobId, rows, phase);
   }
 
+  /** 统一校验导出批次大小，避免非法字符串被拼进 SQL 或绕过分批保护。 */
+  protected getBatchSize(options: any): number {
+    const value = parseInt(String(options?.batchSize ?? ''), 10);
+    if (!Number.isFinite(value)) return 10000;
+    return Math.min(100000, Math.max(1, value));
+  }
+
+  /** Excel sheet 名清洗：ExcelJS 不允许 : \ / ? * [ ]，且长度上限 31。 */
+  protected getSheetName(tableName: string): string {
+    const cleaned = String(tableName || 'sheet').replace(/[:\\/?*[\]]/g, '_').slice(0, 31);
+    return cleaned || 'sheet';
+  }
+
   /**
    * 通用 XLSX 写入：由子类提供方言自己的分批查询，避免再退化为 CSV。
    * 使用 ExcelJS 流式 WorkbookWriter，逐批写盘并提交，不在内存里保留全量行。
@@ -467,10 +480,10 @@ export abstract class BaseDatabaseService {
       useStyles: false,
       useSharedStrings: false
     });
-    const worksheet = workbook.addWorksheet(tableName);
+    const worksheet = workbook.addWorksheet(this.getSheetName(tableName));
     worksheet.columns = columnNames.map((name) => ({ header: name, key: name }));
 
-    const batchSize = options?.batchSize || 10000;
+    const batchSize = this.getBatchSize(options);
     let offset = 0;
     let written = 0;
 
@@ -489,7 +502,12 @@ export abstract class BaseDatabaseService {
     }
 
     this.reportExportProgress(options, written, `${this.getDatabaseType()}导出Excel文件写入中: ${tableName}`, 'writing');
-    await workbook.commit();
+    const stopHeartbeat = startExportHeartbeat(options?.jobId, 'writing');
+    try {
+      await workbook.commit();
+    } finally {
+      stopHeartbeat();
+    }
 
     return exportFile;
   }

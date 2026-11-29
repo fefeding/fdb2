@@ -66,9 +66,22 @@ const staticDir = path.join(__dirname, 'dist');
 // 解析 JSON 请求体
 app.use(express.json());
 
-// 设置 CORS 头
+// 设置 CORS 头：只允许本地页面和扩展宿主读取响应
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = req.headers.origin;
+  if (origin) {
+    try {
+      const url = new URL(origin);
+      const allowedHost = ['localhost', '127.0.0.1', '::1'].includes(url.hostname);
+      const allowedScheme = ['vscode-webview:', 'vscode:', 'file:'].includes(url.protocol);
+      if (allowedHost || allowedScheme) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+      }
+    } catch {
+      // 非法 Origin 不下发 CORS 头
+    }
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   next();

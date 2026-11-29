@@ -46,6 +46,28 @@ export class MongoDBService extends BaseDatabaseService {
     return this.nativeClient(dataSource).db(database);
   }
 
+  /** 游标导出统一入口：任何路径（成功/异常/提前返回）都必须关闭游标。 */
+  private async forEachCursorBatch(
+    cursor: any,
+    batchSize: number,
+    handler: (docs: any[]) => void | Promise<void>
+  ): Promise<void> {
+    try {
+      while (true) {
+        const docs: any[] = [];
+        while (docs.length < batchSize) {
+          const doc = await cursor.next();
+          if (!doc) break;
+          docs.push(doc);
+        }
+        if (docs.length === 0) break;
+        await handler(docs);
+      }
+    } finally {
+      if (cursor && typeof cursor.close === 'function') await cursor.close();
+    }
+  }
+
   /**
    * 获取MongoDB数据库列表
    */
@@ -505,17 +527,8 @@ export class MongoDBService extends BaseDatabaseService {
       fs.appendFileSync(exportFile, columnNames.map(name => `"${name}"`).join(',') + '\n', 'utf8');
 
       // 用游标分批读取，避免大集合 toArray() 把全部文档加载进内存
-      const cursor = db.collection(tableName).find().batchSize(1000);
       let processed = 0;
-      while (true) {
-        const docs: any[] = [];
-        while (docs.length < 1000) {
-          const doc = await cursor.next();
-          if (!doc) break;
-          docs.push(doc);
-        }
-        if (docs.length === 0) break;
-
+      await this.forEachCursorBatch(db.collection(tableName).find().batchSize(1000), 1000, async (docs) => {
         let csv = '';
         docs.forEach((doc) => {
           const values = columnNames.map(column => {
@@ -542,7 +555,7 @@ export class MongoDBService extends BaseDatabaseService {
         fs.appendFileSync(exportFile, csv, 'utf8');
         processed += docs.length;
         this.reportExportProgress(options, processed, `MongoDB导出CSV进度: ${tableName} - 已处理 ${processed} 行`);
-      }
+      });
       return exportFile;
     } catch (error) {
       console.error('MongoDB导出表数据到CSV失败:', error);
@@ -564,25 +577,16 @@ export class MongoDBService extends BaseDatabaseService {
       const exportFile = path.join(exportPath, `${tableName}_data_${timestamp}.json`);
 
       const db = this.nativeDb(dataSource, databaseName);
-      const cursor = db.collection(tableName).find().batchSize(1000);
       fs.writeFileSync(exportFile, '[', 'utf8');
       let first = true;
       let processed = 0;
-      while (true) {
-        const docs: any[] = [];
-        while (docs.length < 1000) {
-          const doc = await cursor.next();
-          if (!doc) break;
-          docs.push(doc);
-        }
-        if (docs.length === 0) break;
-
+      await this.forEachCursorBatch(db.collection(tableName).find().batchSize(1000), 1000, async (docs) => {
         const chunk = docs.map(doc => JSON.stringify(doc, null, 2).split('\n').map(line => '  ' + line).join('\n')).join(',\n');
         fs.appendFileSync(exportFile, (first ? '\n' : ',\n') + chunk, 'utf8');
         first = false;
         processed += docs.length;
         this.reportExportProgress(options, processed, `MongoDB导出JSON进度: ${tableName} - 已处理 ${processed} 行`);
-      }
+      });
       fs.appendFileSync(exportFile, first ? ']' : '\n]', 'utf8');
       return exportFile;
     } catch (error) {
@@ -617,17 +621,8 @@ export class MongoDBService extends BaseDatabaseService {
         key: name
       }));
 
-      const cursor = db.collection(tableName).find().batchSize(1000);
       let processed = 0;
-      while (true) {
-        const docs: any[] = [];
-        while (docs.length < 1000) {
-          const doc = await cursor.next();
-          if (!doc) break;
-          docs.push(doc);
-        }
-        if (docs.length === 0) break;
-
+      await this.forEachCursorBatch(db.collection(tableName).find().batchSize(1000), 1000, async (docs) => {
         docs.forEach(doc => {
           const flatDoc: any = {};
           columnNames.forEach(column => {
@@ -642,7 +637,7 @@ export class MongoDBService extends BaseDatabaseService {
         });
         processed += docs.length;
         this.reportExportProgress(options, processed, `MongoDB导出Excel进度: ${tableName} - 已处理 ${processed} 行`);
-      }
+      });
 
       this.reportExportProgress(options, processed, `MongoDB导出Excel文件写入中: ${tableName}`, 'writing');
       await workbook.xlsx.writeFile(exportFile);

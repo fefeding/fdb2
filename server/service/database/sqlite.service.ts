@@ -341,7 +341,7 @@ export class SQLiteService extends BaseDatabaseService {
       fs.writeFileSync(exportFile, header, 'utf8');
       
       // 分批处理数据，避免一次性加载大量数据到内存
-      const batchSize = options?.batchSize || 10000; // 每批处理10000行
+      const batchSize = this.getBatchSize(options); // 每批处理10000行
       let offset = 0;
       let hasMoreData = true;
       
@@ -426,7 +426,7 @@ export class SQLiteService extends BaseDatabaseService {
       fs.appendFileSync(exportFile, columnNames.map(name => `"${name}"`).join(',') + '\n', 'utf8');
       
       // 分批处理数据，避免一次性加载大量数据到内存
-      const batchSize = options?.batchSize || 10000; // 每批处理10000行
+      const batchSize = this.getBatchSize(options); // 每批处理10000行
       let offset = 0;
       let hasMoreData = true;
       
@@ -503,7 +503,7 @@ export class SQLiteService extends BaseDatabaseService {
       fs.writeFileSync(exportFile, '[\n', 'utf8');
       
       // 分批处理数据，避免一次性加载大量数据到内存
-      const batchSize = options?.batchSize || 10000; // 每批处理10000行
+      const batchSize = this.getBatchSize(options); // 每批处理10000行
       let offset = 0;
       let hasMoreData = true;
       let isFirstBatch = true;

@@ -191,6 +191,25 @@ export class DatabaseService {
     return request('/api/database/executeQuery', { id: connectionId, sql, database: databaseName });
   }
 
+  /** 本进程采集的慢查询 */
+  async getSlowQueries(connectionId: string, minDurationMs = 2000, limit = 50) {
+    return request('/api/database/getSlowQueries', { id: connectionId, minDurationMs, limit });
+  }
+
+  async clearSlowQueries(connectionId?: string) {
+    return request('/api/database/clearSlowQueries', { id: connectionId });
+  }
+
+  /** 只读执行计划（不支持的方言返回 supported:false） */
+  async explainQuery(connectionId: string, sql: string, databaseName?: string) {
+    return request('/api/database/explainQuery', { id: connectionId, sql, database: databaseName });
+  }
+
+  /** 只读资源指标（不支持的指标返回 supported:false） */
+  async getResourceMetrics(connectionId: string, databaseName?: string) {
+    return request('/api/database/getResourceMetrics', { id: connectionId, database: databaseName });
+  }
+
   /**
    * 关闭数据库连接
    */
@@ -570,13 +589,23 @@ export class DatabaseService {
   }
 
   /**
-   * 检查数据库健康状态
+   * 检查数据库健康状态（兼容旧方法名；统一走只读健康检查路由）
    */
   async checkDatabaseHealth(
     connectionId: string,
     database: string
   ) {
-    return request(`/api/database/health/${connectionId}/${database}`);
+    return this.checkHealth(connectionId, database);
+  }
+
+  /**
+   * 只读健康检查（完整性检查 / 索引有效性 / 明确降级）
+   */
+  async checkHealth(
+    connectionId: string,
+    database: string
+  ) {
+    return request('/api/database/checkHealth', { id: connectionId, databaseName: database });
   }
 
   /**

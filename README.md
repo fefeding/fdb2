@@ -184,6 +184,16 @@ pnpm dev
 
 # Build production version
 pnpm build
+
+# Unit tests (single run; also required in CI)
+pnpm exec vitest run
+
+# Database support E2E (requires local DB containers; ClickHouse on 127.0.0.1:18123)
+pnpm build-server
+DB_TOOL_DATA_DIR=/tmp/dbtool-verify node scripts/verify-db-support.cjs
+
+# Skip types that have no local service
+DB_TOOL_DATA_DIR=/tmp/dbtool-verify VERIFY_SKIP_TYPES=clickhouse node scripts/verify-db-support.cjs
 ```
 
 ### Contribution Workflow
