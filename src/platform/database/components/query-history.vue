@@ -737,18 +737,17 @@ onMounted(() => {
   align-items: center;
   gap: 0.25rem;
   padding: 0.5rem 1rem;
-  border: 1px solid #ef4444;
+  border: 1px solid var(--db-border-light);
   border-radius: 8px;
   background: var(--db-surface);
-  color: #ef4444;
+  color: var(--db-text-body);
   font-size: 0.875rem;
   cursor: pointer;
   transition: all 0.2s ease;
 }
 
 .btn-clear-history:hover {
-  background: #ef4444;
-  color: var(--db-on-accent);
+  background: var(--db-bg-soft);
 }
 
 .history-content {
@@ -870,18 +869,17 @@ onMounted(() => {
   align-items: center;
   gap: 0.25rem;
   padding: 0.5rem 1rem;
-  border: 1px solid #667eea;
+  border: 1px solid var(--db-border-light);
   border-radius: 8px;
   background: var(--db-surface);
-  color: #667eea;
+  color: var(--db-text-body);
   font-size: 0.875rem;
   cursor: pointer;
   transition: all 0.2s ease;
 }
 
 .btn-export:hover {
-  background: #667eea;
-  color: var(--db-on-accent);
+  background: var(--db-bg-soft);
 }
 
 .query-items {
@@ -1007,27 +1005,15 @@ onMounted(() => {
 }
 
 .btn-favorite.active {
-  background: #fbbf24;
-  border-color: #fbbf24;
-  color: var(--db-on-accent);
+  color: #f59e0b;
+  border-color: #f59e0b;
 }
 
-.btn-execute:hover {
-  background: #10b981;
-  border-color: #10b981;
-  color: var(--db-on-accent);
-}
-
-.btn-copy:hover {
-  background: #3b82f6;
-  border-color: #3b82f6;
-  color: var(--db-on-accent);
-}
-
+.btn-execute:hover,
+.btn-copy:hover,
 .btn-delete:hover {
-  background: #ef4444;
-  border-color: #ef4444;
-  color: var(--db-on-accent);
+  background: var(--db-bg-soft);
+  border-color: var(--db-border-light);
 }
 
 .query-details {
@@ -1221,9 +1207,7 @@ onMounted(() => {
 }
 
 .pagination button:hover:not(:disabled) {
-  background: #667eea;
-  color: var(--db-on-accent);
-  border-color: #667eea;
+  background: var(--db-bg-soft);
 }
 
 .pagination button:disabled {
@@ -1325,13 +1309,13 @@ onMounted(() => {
 }
 
 .btn-confirm {
-  background: #ef4444;
-  border: none;
-  color: var(--db-on-accent);
+  background: var(--db-surface);
+  border: 1px solid var(--db-danger-color, #ef4444);
+  color: var(--db-danger-color, #ef4444);
 }
 
 .btn-confirm:hover {
-  background: #dc2626;
+  background: var(--db-danger-bg, rgba(239, 68, 68, 0.12));
 }
 
 /* 响应式设计 */

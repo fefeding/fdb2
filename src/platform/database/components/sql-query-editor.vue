@@ -995,9 +995,7 @@ watch(() => [props.connection?.id, props.database], ([connectionId, database]) =
 }
 
 .snippet-btn:hover {
-  background: #667eea;
-  color: var(--db-on-accent);
-  border-color: #667eea;
+  background: var(--db-bg-soft);
 }
 
 .toolbar-right {
@@ -1194,12 +1192,6 @@ watch(() => [props.connection?.id, props.database], ([connectionId, database]) =
   background: var(--db-bg-soft);
 }
 
-.btn-export {
-  background: var(--db-accent-color) !important;
-  color: var(--db-on-accent) !important;
-  border: none !important;
-}
-
 .results-content {
   flex: 1;
   overflow: hidden;
@@ -1291,9 +1283,7 @@ watch(() => [props.connection?.id, props.database], ([connectionId, database]) =
 }
 
 .pagination button:hover:not(:disabled) {
-  background: #667eea;
-  color: var(--db-on-accent);
-  border-color: #667eea;
+  background: var(--db-bg-soft);
 }
 
 .pagination button:disabled {
@@ -1417,13 +1407,13 @@ watch(() => [props.connection?.id, props.database], ([connectionId, database]) =
 }
 
 .btn-confirm {
-  background: var(--db-primary-color);
-  border: none;
-  color: var(--db-on-accent);
+  background: var(--db-surface);
+  border: 1px solid var(--db-border-light);
+  color: var(--db-text-body);
 }
 
 .btn-confirm:hover:not(:disabled) {
-  background: var(--db-primary-dark);
+  background: var(--db-bg-soft);
 }
 
 .btn-confirm:disabled {

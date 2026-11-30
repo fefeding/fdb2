@@ -1,6 +1,6 @@
 {
   "name": "fdb2",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "packageManager": "pnpm@10.15.0",
   "private": false,
   "type": "commonjs",

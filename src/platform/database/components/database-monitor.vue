@@ -1086,18 +1086,17 @@ onUnmounted(() => {
   align-items: center;
   gap: 0.25rem;
   padding: 0.5rem 1rem;
-  border: 1px solid #ef4444;
+  border: 1px solid var(--db-border-light);
   border-radius: 8px;
   background: var(--db-surface);
-  color: #ef4444;
+  color: var(--db-text-body);
   font-size: 0.875rem;
   cursor: pointer;
   transition: all 0.2s ease;
 }
 
 .btn-clear:hover {
-  background: #ef4444;
-  color: var(--db-on-accent);
+  background: var(--db-bg-soft);
 }
 
 .queries-table-wrapper {
@@ -1192,18 +1191,17 @@ onUnmounted(() => {
 
 .btn-analyze {
   padding: 0.25rem 0.5rem;
-  border: 1px solid #667eea;
+  border: 1px solid var(--db-border-light);
   border-radius: 4px;
   background: var(--db-surface);
-  color: #667eea;
+  color: var(--db-text-body);
   font-size: 0.75rem;
   cursor: pointer;
   transition: all 0.2s ease;
 }
 
 .btn-analyze:hover {
-  background: #667eea;
-  color: var(--db-on-accent);
+  background: var(--db-bg-soft);
 }
 
 /* 空状态 */

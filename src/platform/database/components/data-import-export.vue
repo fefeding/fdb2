@@ -1302,17 +1302,16 @@ onMounted(async () => {
   align-items: center;
   gap: 0.5rem;
   padding: 0.75rem 1.5rem;
-  background: var(--db-primary-color);
-  color: var(--db-on-accent);
-  border: none;
+  background: var(--db-surface);
+  color: var(--db-text-body);
+  border: 1px solid var(--db-border-light);
   border-radius: 8px;
   cursor: pointer;
   transition: all 0.2s ease;
 }
 
 .btn-select-file:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(102, 126, 234, 0.3);
+  background: var(--db-bg-soft);
 }
 
 .selected-files {
@@ -1470,7 +1469,6 @@ onMounted(async () => {
 .btn-prev:hover,
 .btn-next:hover:not(:disabled) {
   background: var(--db-bg-soft);
-  transform: translateY(-1px);
 }
 
 .btn-next:disabled {
@@ -1478,11 +1476,6 @@ onMounted(async () => {
   cursor: not-allowed;
 }
 
-.btn-next:not(:disabled) {
-  background: var(--db-primary-color);
-  color: var(--db-on-accent);
-  border: none;
-}
 
 /* 预览表格 */
 .preview-section {
@@ -1512,12 +1505,16 @@ onMounted(async () => {
 
 .btn-load-more {
   padding: 0.25rem 0.75rem;
-  background: #667eea;
-  color: var(--db-on-accent);
-  border: none;
+  background: var(--db-surface);
+  color: var(--db-text-body);
+  border: 1px solid var(--db-border-light);
   border-radius: 4px;
   font-size: 0.75rem;
   cursor: pointer;
+}
+
+.btn-load-more:hover {
+  background: var(--db-bg-soft);
 }
 
 .preview-table-wrapper {
@@ -1640,23 +1637,22 @@ onMounted(async () => {
 .btn-view-details {
   padding: 0.75rem 1.5rem;
   background: var(--db-surface);
-  color: #10b981;
-  border: 1px solid #10b981;
+  color: var(--db-text-body);
+  border: 1px solid var(--db-border-light);
   border-radius: 8px;
   cursor: pointer;
   transition: all 0.2s ease;
 }
 
 .btn-view-details:hover {
-  background: #10b981;
-  color: var(--db-on-accent);
+  background: var(--db-bg-soft);
 }
 
 .btn-new-import {
   padding: 0.75rem 1.5rem;
-  background: var(--db-primary-color);
-  color: var(--db-on-accent);
-  border: none;
+  background: var(--db-surface);
+  color: var(--db-text-body);
+  border: 1px solid var(--db-border-light);
   border-radius: 8px;
   cursor: pointer;
   transition: all 0.2s ease;
@@ -1664,8 +1660,7 @@ onMounted(async () => {
 }
 
 .btn-new-import:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(102, 126, 234, 0.3);
+  background: var(--db-bg-soft);
 }
 
 /* 列选择 */
@@ -1724,21 +1719,9 @@ onMounted(async () => {
   transition: all 0.2s ease;
 }
 
-.btn-preview:hover:not(:disabled) {
-  background: var(--db-bg-soft);
-  border-color: #667eea;
-  color: #667eea;
-}
-
-.btn-export {
-  background: var(--db-accent-color);
-  color: var(--db-on-accent);
-  border: none;
-}
-
+.btn-preview:hover:not(:disabled),
 .btn-export:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3);
+  background: var(--db-bg-soft);
 }
 
 .btn-preview:disabled,
