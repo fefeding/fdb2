@@ -1125,7 +1125,7 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       // 获取表的列信息，用于过滤自增字段
       const columns = await dbService.getColumns(dataSource, database, table);
 
-      const sql = generateInsertSQL(dataSource.options.type as string, table, data, dbService, columns);
+      const sql = generateInsertSQL(dataSource.options.type as string, table, data, dbService, columns, database);
       const result = await databaseService.executeQuery(id, sql, database);
       return { sql, result };
     }
@@ -1147,7 +1147,7 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       }
       if (!where) throw Error('Missing parameters');
 
-      const sql = generateUpdateSQL(dataSource.options.type as string, table, data, where, dbService);
+      const sql = generateUpdateSQL(dataSource.options.type as string, table, data, where, dbService, database);
       const result = await databaseService.executeQuery(id, sql, database);
       return { sql, result };
     }
@@ -1169,7 +1169,7 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       }
       if (!where) throw Error('Missing parameters');
 
-      const sql = generateDeleteSQL(dataSource.options.type as string, table, where, dbService);
+      const sql = generateDeleteSQL(dataSource.options.type as string, table, where, dbService, database);
       const result = await databaseService.executeQuery(id, sql, database);
       return { success: true, sql, result };
     }
@@ -1322,7 +1322,18 @@ function convertToCSV(data: any[]): string {
 }
 
 
-function generateInsertSQL(dbType: string, tableName: string, data: any, dbService: any, columns?: any[]): string {
+/**
+ * 表名引用：Oracle 的 database 参数是 schema 名，DML 必须限定 SCHEMA.TABLE，
+ * 否则会落到登录账号（SYSTEM）自己的 schema 报 ORA-00942。其它方言沿用 quoteIdentifier。
+ */
+function sqlTableRef(dbType: string, tableName: string, dbService: any, database?: string): string {
+  if ((dbType || '').toLowerCase() === 'oracle' && database && typeof dbService.qualifyTable === 'function') {
+    return dbService.qualifyTable(tableName, database);
+  }
+  return dbService.quoteIdentifier(tableName);
+}
+
+function generateInsertSQL(dbType: string, tableName: string, data: any, dbService: any, columns?: any[], database?: string): string {
   // 如果提供了列信息，过滤掉自增字段
   let filteredData = data;
   if (columns && columns.length > 0) {
@@ -1342,10 +1353,10 @@ function generateInsertSQL(dbType: string, tableName: string, data: any, dbServi
   const quotedColumns = columnNames.map(col => dbService.quoteIdentifier(col)).join(', ');
   const quotedValues = values.map(val => formatValue(dbType, val)).join(', ');
 
-  return `INSERT INTO ${dbService.quoteIdentifier(tableName)} (${quotedColumns}) VALUES (${quotedValues});`;
+  return `INSERT INTO ${sqlTableRef(dbType, tableName, dbService, database)} (${quotedColumns}) VALUES (${quotedValues});`;
 }
 
-function generateUpdateSQL(dbType: string, tableName: string, data: any, where: any, dbService: any): string {
+function generateUpdateSQL(dbType: string, tableName: string, data: any, where: any, dbService: any, database?: string): string {
   const setClause = Object.entries(data)
     .map(([key, value]) => `${dbService.quoteIdentifier(key)} = ${formatValue(dbType, value)}`)
     .join(', ');
@@ -1361,13 +1372,14 @@ function generateUpdateSQL(dbType: string, tableName: string, data: any, where: 
 
   // ClickHouse 的 MergeTree 不支持标准 UPDATE；必须用 ALTER TABLE ... UPDATE（DELETE 同理）。
   // mutation 默认是异步的，加 mutations_sync=1 等待完成，避免 UI 立即刷新仍读到旧值。
+  const tableRef = sqlTableRef(dbType, tableName, dbService, database);
   if (dbType === 'clickhouse') {
-    return `ALTER TABLE ${dbService.quoteIdentifier(tableName)} UPDATE ${setClause} WHERE ${whereClause} SETTINGS mutations_sync = 1;`;
+    return `ALTER TABLE ${tableRef} UPDATE ${setClause} WHERE ${whereClause} SETTINGS mutations_sync = 1;`;
   }
-  return `UPDATE ${dbService.quoteIdentifier(tableName)} SET ${setClause} WHERE ${whereClause};`;
+  return `UPDATE ${tableRef} SET ${setClause} WHERE ${whereClause};`;
 }
 
-function generateDeleteSQL(dbType: string, tableName: string, where: any, dbService: any): string {
+function generateDeleteSQL(dbType: string, tableName: string, where: any, dbService: any, database?: string): string {
   const whereClause = Object.entries(where)
     .map(([key, value]) => {
       if (value === null || value === undefined) {
@@ -1377,10 +1389,11 @@ function generateDeleteSQL(dbType: string, tableName: string, where: any, dbServ
     })
     .join(' AND ');
 
+  const tableRef = sqlTableRef(dbType, tableName, dbService, database);
   if (dbType === 'clickhouse') {
-    return `ALTER TABLE ${dbService.quoteIdentifier(tableName)} DELETE WHERE ${whereClause} SETTINGS mutations_sync = 1;`;
+    return `ALTER TABLE ${tableRef} DELETE WHERE ${whereClause} SETTINGS mutations_sync = 1;`;
   }
-  return `DELETE FROM ${dbService.quoteIdentifier(tableName)} WHERE ${whereClause};`;
+  return `DELETE FROM ${tableRef} WHERE ${whereClause};`;
 }
 
 function formatValue(dbType: string, value: any): string {

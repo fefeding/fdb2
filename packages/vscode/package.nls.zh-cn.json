@@ -6,6 +6,7 @@
   "command.openExplorer.title": "打开数据库工作台",
   "command.addConnection.title": "添加连接",
   "command.refreshConnections.title": "刷新连接",
+  "command.refreshConnection.title": "刷新当前连接",
   "command.openQueryPanel.title": "新建查询",
   "command.openDatabasePanel.title": "数据库浏览器",
   "command.testConnection.title": "测试连接",

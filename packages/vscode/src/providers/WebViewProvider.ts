@@ -290,6 +290,14 @@ export class WebViewProvider {
           // 完整工作台的通用 API 通道：响应格式与桌面端 vite dev server 一致（{ ret, msg, data }）
           try {
             const data = await this.bridge.call(message.path, this.withDefaults(message.path, message.data || {}));
+            // 库中新建/删除数据库后，侧边树的「连接 -> 数据库」子项是另一条请求链，
+            // webview 自己刷新列表不会带动它，必须在宿主这里主动刷新对应连接。
+            if (
+              message.path === '/api/database/createDatabase' ||
+              message.path === '/api/database/dropDatabase'
+            ) {
+              this.tree.refreshConnection(message.data?.id || message.data?.connectionId);
+            }
             post({ command: 'apiResponse', id: message.id, body: { ret: 0, msg: 'success', data } });
           } catch (e: any) {
             this.log(`apiRequest ${message.path} 失败: ${e?.message || e}`);

@@ -110,7 +110,18 @@ export function activate(context: vscode.ExtensionContext): void {
     webViewProvider.showConnectionPanel(conn);
   });
 
-  register('dbtool.refreshConnections', (item?: any) => treeProvider.refresh(item instanceof DbTreeItem ? item : undefined));
+  register('dbtool.refreshConnections', (item?: any) => {
+    // 只有连接节点适合作为局部刷新目标；错误节点/其它节点必须整树刷新，
+    // 否则会只刷新那个错误占位项，看起来「报错后刷新没反应」。
+    if (item instanceof DbTreeItem && item.ctx === 'connection') treeProvider.refresh(item);
+    else treeProvider.refresh();
+  });
+
+  register('dbtool.refreshConnection', async (item?: any) => {
+    const conn = await resolveConnection(item);
+    if (conn?.id) treeProvider.refreshConnection(conn.id);
+    else treeProvider.refresh();
+  });
 
   // 「数据库浏览器」与「新建查询」在树上作用于选中连接，未选中则弹快速选择
   register('dbtool.openDatabasePanel', (item?: any) => {

@@ -62,6 +62,7 @@
     "onCommand:dbtool.addConnection",
     "onCommand:dbtool.editConnection",
     "onCommand:dbtool.refreshConnections",
+    "onCommand:dbtool.refreshConnection",
     "onCommand:dbtool.openQueryPanel",
     "onCommand:dbtool.openDatabasePanel",
     "onCommand:dbtool.testConnection",
@@ -106,6 +107,12 @@
       {
         "command": "dbtool.refreshConnections",
         "title": "%command.refreshConnections.title%",
+        "icon": "$(refresh)",
+        "category": "%dbtool.category%"
+      },
+      {
+        "command": "dbtool.refreshConnection",
+        "title": "%command.refreshConnection.title%",
         "icon": "$(refresh)",
         "category": "%dbtool.category%"
       },
@@ -194,6 +201,11 @@
           "group": "inline"
         },
         {
+          "command": "dbtool.refreshConnection",
+          "when": "view == databaseExplorer && viewItem == connection",
+          "group": "connection@0"
+        },
+        {
           "command": "dbtool.editConnection",
           "when": "view == databaseExplorer && viewItem == connection",
           "group": "connection@1"
@@ -227,6 +239,11 @@
           "command": "dbtool.viewTableStructure",
           "when": "view == databaseExplorer && viewItem == table",
           "group": "table@4"
+        },
+        {
+          "command": "dbtool.refreshConnections",
+          "when": "view == databaseExplorer && viewItem == error",
+          "group": "error@1"
         }
       ]
     },

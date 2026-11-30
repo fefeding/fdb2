@@ -22,9 +22,18 @@ export class DatabaseTreeProvider implements vscode.TreeDataProvider<DbTreeItem>
   /** 连接 id -> 数据库类型：用于树节点按文档型/关系型显示不同图标与量词 */
   private connTypes = new Map<string, string>();
 
+  /** 最近一次根节点加载时的连接节点，用于按连接 id 精确刷新其下 DB 列表 */
+  private connectionItems = new Map<string, DbTreeItem>();
+
   /** 刷新整棵树，或刷新单个节点（传 element） */
   refresh(element?: DbTreeItem): void {
     this._onDidChangeTreeData.fire(element);
+  }
+
+  /** 只刷新指定连接下的子项；节点尚未加载时退化为整树刷新 */
+  refreshConnection(connectionId?: string): void {
+    const item = connectionId ? this.connectionItems.get(connectionId) : undefined;
+    this._onDidChangeTreeData.fire(item);
   }
 
   getTreeItem(element: DbTreeItem): vscode.TreeItem {
@@ -37,8 +46,13 @@ export class DatabaseTreeProvider implements vscode.TreeDataProvider<DbTreeItem>
         // 空列表返回 []，由 package.json 的 viewsWelcome 负责展示引导
         const conns = (await this.bridge.call<any[]>('/api/database/getConnections')) || [];
         this.connTypes.clear();
-        conns.forEach((c) => this.connTypes.set(c.id, String(c.type || '')));
-        return conns.map((c) => DbTreeItem.connection(c));
+        this.connectionItems.clear();
+        return conns.map((c) => {
+          this.connTypes.set(c.id, String(c.type || ''));
+          const item = DbTreeItem.connection(c);
+          this.connectionItems.set(c.id, item);
+          return item;
+        });
       }
 
       if (element.ctx === 'connection') {

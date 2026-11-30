@@ -182,12 +182,15 @@ Example:
 
 ## 🧩 Native drivers
 
-The host marks `oracledb`, `better-sqlite3`, `sqlite3`, and `@sap/hana-client` as **external** and loads them from this extension's `node_modules` at runtime. To use **Oracle / SQLite / SAP HANA**, these native modules must be compiled against the Node ABI that VSCode's host uses. From the `packages/vscode` directory:
+The host marks `oracledb`, `better-sqlite3`, `sqlite3`, and `@sap/hana-client` as **external** and loads them from this extension's `node_modules` at runtime.
+
+**SQLite** prefers the native `better-sqlite3`, but if it cannot be loaded (e.g. its `.node` binding was compiled for a different `NODE_MODULE_VERSION` than the editor host uses), fdb2 automatically falls back to Node's built-in `node:sqlite` (Node >= 22.5) through a compatibility layer. No manual rebuild is needed on recent VS Code / CodeBuddy hosts.
+
+**Oracle / SAP HANA** still need their native modules compiled against the Node ABI of the editor host, if you use them:
 
 ```bash
-npm rebuild            # recompile native modules for the current Node ABI
-# or reinstall under VSCode's Node:
-npm install --runtime=electron --target=<vscode-node-version>
+cd packages/vscode
+npm rebuild
 ```
 
 **MySQL / PostgreSQL / SQL Server / ClickHouse / MongoDB / CockroachDB** use pure-JS drivers and work out of the box.
@@ -198,7 +201,7 @@ npm install --runtime=electron --target=<vscode-node-version>
 
 **Is this a free DBeaver / Navicat / DataGrip alternative for VS Code?** Yes. fdb2 is MIT-licensed and embeds the connection manager, SQL editor and data grid directly in the editor, so you don't have to switch to a standalone database GUI.
 
-**How do I view a SQLite `.db` / `.sqlite` file in VS Code?** Add a connection of type `sqlite`, point it at the absolute file path, then open the table's *Data* tab. SQLite needs a native driver compiled for VS Code's Node ABI (see *Native drivers* above).
+**How do I view a SQLite `.db` / `.sqlite` file in VS Code?** Add a connection of type `sqlite`, point it at the absolute file path, then open the table's *Data* tab. If the native driver's ABI does not match the editor host, fdb2 falls back to Node's built-in `node:sqlite` automatically (see *Native drivers* above).
 
 **Can one extension handle MySQL, PostgreSQL and MongoDB?** Yes — all supported engines share the same Activity Bar explorer, SQL workbench and data grid, and each connection keeps its own editor tab.
 

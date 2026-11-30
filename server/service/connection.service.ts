@@ -3,6 +3,7 @@ import * as path from 'path';
 import { ConnectionEntity } from '../model/connection.entity';
 import { DataSource, type DataSourceOptions } from 'typeorm';
 import { getDataPath, ensureDataDir } from '../utils/data-dir';
+import { getSqliteDriver } from './database/sqlite-driver';
 
 /**
  * 缓存的连接池数量上限。
@@ -222,10 +223,17 @@ export class ConnectionService {
       throw new Error('连接配置不存在');
     }
 
-    // 创建一个新的连接配置，使用指定的数据库
+    // 创建一个新的连接配置，使用指定的数据库。
+    // 注意：运行时传入的 database 对 MySQL/PG 是"要切到的库名"，但对 Oracle 是 schema 名
+    // （getDatabases 返回的是 all_users 用户列表），而 Oracle 连接串是 host:port/<ServiceName>，
+    // ServiceName（如 freepdb1）是固定的、不随 schema 变。若用 schema 名覆盖 database，
+    // 会拼出 host:port/FDB2_TEST 并报 NJS-518 "Service ... is not registered"。
+    // SAP HANA 同理：database 是 schema 名，连接串由 host/port 决定。
+    const dbType = String(connectionConfig.type || '').toLowerCase();
+    const databaseIsSchema = dbType === 'oracle' || dbType === 'sap' || dbType === 'sap hana' || dbType === 'saphana' || dbType === 'hana';
     const updatedConnectionConfig: ConnectionEntity = {
       ...connectionConfig,
-      database: database || connectionConfig.database
+      database: database && !databaseIsSchema ? database : connectionConfig.database
     };
 
     const dataSource = await this.createTypeORMDataSource(updatedConnectionConfig);
@@ -430,6 +438,9 @@ export class ConnectionService {
         return {
           ...baseOptions,
           type: 'better-sqlite3' as any,
+          // 显式传入驱动：原生 better-sqlite3 加载失败（如 VSCode 宿主 Node ABI 不匹配）时
+          // 自动降级到 node:sqlite 兼容层，避免整个扩展的 SQLite 连接不可用。
+          driver: userOptions.driver || getSqliteDriver(),
           database: connectionConfig.database,
           host: undefined,
           port: undefined,

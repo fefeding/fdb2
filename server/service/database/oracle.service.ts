@@ -57,6 +57,16 @@ export class OracleService extends BaseDatabaseService {
   }
 
   /**
+   * Oracle 的"数据库"节点其实是 schema（getDatabases 返回 all_users 用户列表）。
+   * 所有数据字典查询必须按该 schema 过滤（owner = :schema），而不是 owner = USER
+   * （登录账号，通常是 SYSTEM）——否则点进 FDB2_TEST 看到的仍是 SYSTEM 的表。
+   * database 为空时回退 USER，兼容内部不带 schema 的调用（如 getDatabaseSize）。
+   */
+  private schemaOf(database?: string): string {
+    return (database || '').trim().toUpperCase() || 'USER';
+  }
+
+  /**
    * Oracle 分页导出的外层只投影真实列，不能把分页辅助列 RNUM 暴露到导出结果。
    */
   private buildExportPageQuery(tableName: string, columnNames: string[], offset: number, batchSize: number): string {
@@ -85,7 +95,7 @@ export class OracleService extends BaseDatabaseService {
   async getTables(dataSource: DataSource, database: string): Promise<TableEntity[]> {
     // NUM_ROWS/BLOCKS 来自 DBMS_STATS 优化器统计（需 ANALYZE，否则为 NULL，不触发全表扫描）；
     // BLOCKS * 块大小(默认 8K) 估算数据大小；字段数从 ALL_TAB_COLUMNS 元数据聚合。
-    // 注释取自 USER_TAB_COMMENTS（当前用户视图，无 OWNER 列）。
+    // 注释取 ALL_TAB_COMMENTS 并按 owner 限定（USER_TAB_COMMENTS 只看登录账号自己的）。
     // 注意：dbQuery 会把键名统一转小写，所以别名全部用小写（rowcount/datasize/columncount）。
     // SYSTEM 等内置账号下有大量 AQ$/MVIEW$/SCHEDULER$ 等系统表：用 all_users.oracle_maintained='N'
     // 这一官方标记过滤掉全部内置 schema 的表（12c+ 可用），而不是硬编码表名黑名单。
@@ -97,16 +107,16 @@ export class OracleService extends BaseDatabaseService {
         t.blocks * 8192 as "datasize",
         (SELECT COUNT(*) FROM all_tab_columns col
           WHERE col.owner = t.owner AND col.table_name = t.table_name) as "columncount",
-        (SELECT SUBSTR(tc.comments, 1, 4000) FROM user_tab_comments tc
-          WHERE tc.table_name = t.table_name) as "comment"
+        (SELECT SUBSTR(tc.comments, 1, 4000) FROM all_tab_comments tc
+          WHERE tc.owner = t.owner AND tc.table_name = t.table_name) as "comment"
       FROM all_tables t
       JOIN all_users u ON u.username = t.owner
-      WHERE t.owner = USER
+      WHERE t.owner = :owner
         AND t.table_name NOT LIKE 'BIN$%'
         AND t.temporary = 'N'
         AND u.oracle_maintained = 'N'
       ORDER BY t.table_name
-    `);
+    `, [this.schemaOf(database)]);
 
     return result.map((row: any) => ({
       name: row.name,
@@ -132,11 +142,12 @@ export class OracleService extends BaseDatabaseService {
         nullable as "nullable",
         data_default as "defaultvalue",
         identity_column as "isidentity"
-      FROM user_tab_columns 
-      WHERE table_name = :1
+      FROM all_tab_columns
+      WHERE owner = :1 AND table_name = :2
       ORDER BY column_id
-    `, [ 
-      table.toUpperCase() 
+    `, [
+      this.schemaOf(database),
+      table.toUpperCase()
     ]);
 
     // 获取主键信息
@@ -190,13 +201,14 @@ export class OracleService extends BaseDatabaseService {
       -- 索引名只在 schema 内唯一，必须同时限定 owner，否则跨 schema 同名索引会产生重复行。
       -- 用 join 去重（而非 DISTINCT），这样 ORDER BY 未出现在 SELECT 中的列也不会触发 ORA-01791。
       JOIN all_ind_columns ic ON i.index_name = ic.index_name AND ic.index_owner = i.table_owner
-      WHERE i.table_owner = USER 
-        AND i.table_name = :1
-        AND i.index_name NOT IN (SELECT constraint_name 
-                               FROM all_constraints 
-                               WHERE constraint_type = 'P')
+      WHERE i.table_owner = :1
+        AND i.table_name = :2
+        AND i.index_name NOT IN (SELECT constraint_name
+                               FROM all_constraints
+                               WHERE owner = :1 AND constraint_type = 'P')
       ORDER BY i.index_name, ic.column_position
-    `, [ 
+    `, [
+      this.schemaOf(database),
       table.toUpperCase()
     ]);
 
@@ -229,14 +241,15 @@ export class OracleService extends BaseDatabaseService {
         rc.column_name as "referencedcolumn",
         c.delete_rule as "ondelete"
       FROM all_constraints c
-      JOIN all_cons_columns cc ON c.constraint_name = cc.constraint_name
-      JOIN all_constraints r ON c.r_constraint_name = r.constraint_name
-      JOIN all_cons_columns rc ON r.constraint_name = rc.constraint_name AND cc.position = rc.position
+      JOIN all_cons_columns cc ON c.constraint_name = cc.constraint_name AND cc.owner = c.owner
+      JOIN all_constraints r ON c.r_constraint_name = r.constraint_name AND r.owner = c.owner
+      JOIN all_cons_columns rc ON r.constraint_name = rc.constraint_name AND rc.owner = r.owner AND cc.position = rc.position
       WHERE c.constraint_type = 'R'
-        AND c.owner = USER 
-        AND c.table_name = :1
-    `, [ 
-      table.toUpperCase() 
+        AND c.owner = :1
+        AND c.table_name = :2
+    `, [
+      this.schemaOf(database),
+      table.toUpperCase()
     ]);
 
     return result.map((row: any) => ({
@@ -255,8 +268,9 @@ export class OracleService extends BaseDatabaseService {
   async getDatabaseSize(dataSource: DataSource, database: string): Promise<number> {
     const result = await this.dbQuery(dataSource, `
       SELECT SUM(bytes) as "size"
-      FROM user_segments
-    `);
+      FROM all_segments
+      WHERE owner = :1
+    `, [this.schemaOf(database)]);
     return result[0]?.size || 0;
   }
 
@@ -266,14 +280,14 @@ export class OracleService extends BaseDatabaseService {
   private async getTableStats(dataSource: DataSource, database: string, table: string): Promise<any> {
     try {
       const result = await this.dbQuery(dataSource, `
-        SELECT 
+        SELECT
           num_rows as "rowcount",
-          (SELECT SUM(bytes) FROM user_segments WHERE segment_name = :1) as "datasize"
+          (SELECT SUM(bytes) FROM all_segments WHERE owner = :1 AND segment_name = :2) as "datasize"
         FROM all_tables
-        WHERE owner = USER AND table_name = :2
-      `, [ 
-        table.toUpperCase(),
-        table.toUpperCase() 
+        WHERE owner = :1 AND table_name = :2
+      `, [
+        this.schemaOf(database),
+        table.toUpperCase()
       ]);
       
       // 注意：dbQuery 会把键名统一转小写，故这里读 lowercase 键名
@@ -299,13 +313,14 @@ export class OracleService extends BaseDatabaseService {
     const result = await this.dbQuery(dataSource, `
       SELECT cc.column_name as "column_name"
       FROM all_cons_columns cc
-      JOIN all_constraints c ON cc.constraint_name = c.constraint_name
+      JOIN all_constraints c ON cc.constraint_name = c.constraint_name AND cc.owner = c.owner
       WHERE c.constraint_type = 'P'
-        AND c.owner = USER 
-        AND c.table_name = :1
+        AND c.owner = :1
+        AND c.table_name = :2
       ORDER BY cc.position
-    `, [ 
-      table.toUpperCase() 
+    `, [
+      this.schemaOf(database),
+      table.toUpperCase()
     ]);
     return result.map((row: any) => (row.column_name || '').toLowerCase());
   }
@@ -321,12 +336,13 @@ export class OracleService extends BaseDatabaseService {
         JOIN all_triggers at ON acc.table_name = at.table_name 
           AND acc.owner = at.owner
         JOIN all_sequences seq ON at.trigger_name LIKE seq.sequence_name || '%'
-        WHERE acc.owner = USER 
-          AND acc.table_name = :1
+        WHERE acc.owner = :1
+          AND acc.table_name = :2
           AND acc.data_default IS NOT NULL
           AND acc.data_default LIKE seq.sequence_name || '.nextval'
-      `, [ 
-        table.toUpperCase() 
+      `, [
+        this.schemaOf(database),
+        table.toUpperCase()
       ]);
       return result.map((row: any) => (row.column_name || '').toLowerCase());
     } catch (error) {
@@ -340,6 +356,12 @@ export class OracleService extends BaseDatabaseService {
    */
   public quoteIdentifier(identifier: string): string {
     return `"${identifier.toUpperCase()}"`;
+  }
+
+  /** 表名限定符：Oracle 的 database 是 schema 名，DML/DDL 需带 SCHEMA. 前缀才会落到目标 schema */
+  public qualifyTable(table: string, database?: string): string {
+    const db = (database || '').trim();
+    return db ? `${this.quoteIdentifier(db)}.${this.quoteIdentifier(table)}` : this.quoteIdentifier(table);
   }
 
   /**
@@ -358,10 +380,10 @@ export class OracleService extends BaseDatabaseService {
       SELECT 
         view_name as "name",
         NULL as "comment"
-      FROM all_views 
-      WHERE owner = USER
+      FROM all_views
+      WHERE owner = :1
       ORDER BY view_name
-    `);
+    `, [this.schemaOf(database)]);
 
     return result.map((row: any) => ({
       name: row.name,
@@ -376,10 +398,10 @@ export class OracleService extends BaseDatabaseService {
   async getViewDefinition(dataSource: DataSource, database: string, viewName: string): Promise<string> {
     const result = await this.dbQuery(dataSource, `
       SELECT text as "definition"
-      FROM all_views 
-      WHERE owner = USER 
-        AND view_name = :1
-    `, [viewName.toUpperCase()]);
+      FROM all_views
+      WHERE owner = :1
+        AND view_name = :2
+    `, [this.schemaOf(database), viewName.toUpperCase()]);
 
     return result[0]?.definition || '';
   }
@@ -395,12 +417,12 @@ export class OracleService extends BaseDatabaseService {
         object_type as "type",
         NULL as "returnvalue",
         'PL/SQL' as "language"
-      FROM all_objects 
-      WHERE owner = USER 
+      FROM all_objects
+      WHERE owner = :1
         AND object_type IN ('PROCEDURE', 'FUNCTION')
         AND status = 'VALID'
       ORDER BY object_name
-    `);
+    `, [this.schemaOf(database)]);
 
     return result.map((row: any) => ({
       name: row.name,
@@ -417,11 +439,11 @@ export class OracleService extends BaseDatabaseService {
   async getProcedureDefinition(dataSource: DataSource, database: string, procedureName: string): Promise<string> {
     const result = await this.dbQuery(dataSource, `
       SELECT text as "definition"
-      FROM all_source 
-      WHERE owner = USER 
-        AND name = :1
+      FROM all_source
+      WHERE owner = :1
+        AND name = :2
       ORDER BY line
-    `, [procedureName.toUpperCase()]);
+    `, [this.schemaOf(database), procedureName.toUpperCase()]);
 
     return result.map((row: any) => row.definition).join('\n') || '';
   }
@@ -911,8 +933,8 @@ ALTER DATABASE OPEN;
     const placeholders = columns.map((_, index) => `:${index + 1}`).join(', ');
     const values = columns.map(column => data[column]);
 
-    const sql = `INSERT INTO ${this.quoteIdentifier(tableName)} (${columns.map(col => this.quoteIdentifier(col)).join(', ')}) VALUES (${placeholders})`;
-    
+    const sql = `INSERT INTO ${this.qualifyTable(tableName, databaseName)} (${columns.map(col => this.quoteIdentifier(col)).join(', ')}) VALUES (${placeholders})`;
+
     await this.dbQuery(dataSource, sql, values);
   }
 
@@ -920,7 +942,7 @@ ALTER DATABASE OPEN;
    * 删除表
    */
   async dropTable(dataSource: DataSource, databaseName: string, tableName: string): Promise<void> {
-    const sql = `DROP TABLE ${this.quoteIdentifier(tableName)} PURGE`;
+    const sql = `DROP TABLE ${this.qualifyTable(tableName, databaseName)} PURGE`;
     await this.dbQuery(dataSource, sql);
   }
 
@@ -938,7 +960,7 @@ ALTER DATABASE OPEN;
       comment: comment ?? '',
       columns: columns ?? []
     });
-    const statements = emitCreateDdl('oracle', canonical, { mssqlDatabase: databaseName });
+    const statements = emitCreateDdl('oracle', canonical, { oracleSchema: databaseName });
     await this.executeBatchQuery(dataSource, statements, { useTransaction: true });
   }
 }

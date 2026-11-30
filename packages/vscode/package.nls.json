@@ -6,6 +6,7 @@
   "command.openExplorer.title": "Open Database Workbench",
   "command.addConnection.title": "Add Connection",
   "command.refreshConnections.title": "Refresh Connections",
+  "command.refreshConnection.title": "Refresh This Connection",
   "command.openQueryPanel.title": "New Query",
   "command.openDatabasePanel.title": "Database Browser",
   "command.testConnection.title": "Test Connection",

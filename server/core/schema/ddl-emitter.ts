@@ -229,6 +229,8 @@ export function ddlCapabilities(kind: DialectKind): DdlCapability {
 export interface AlterDdlOptions {
   mssqlPkConstraintName?: string;
   sapPkConstraintName?: string;
+  /** oracle schema 前缀（建表同一语义），ALTER/COMMENT 需限定 SCHEMA.TABLE */
+  oracleSchema?: string;
 }
 
 // ---------------------------------------------------------------- ALTER 主入口
@@ -266,7 +268,7 @@ export function emitAlterDdl(
       }
       return emitSqliteRebuild(original, desired, cs);
     case 'oracle':
-      return emitOracleAlter(cs, desired);
+      return emitOracleAlter(cs, desired, opts?.oracleSchema);
     case 'mssql':
       return emitMssqlAlter(cs, desired, opts?.mssqlPkConstraintName);
     case 'sap':
@@ -297,6 +299,11 @@ export interface EmitCreateOptions {
   ifNotExists?: boolean;
   /** mssql 三段名前缀（数据库名）——对齐方言 createTable 的 [db].[dbo].[table] 行为 */
   mssqlDatabase?: string;
+  /**
+   * oracle schema 前缀——Oracle 的"数据库"节点实际是 schema（getDatabases 返回用户列表），
+   * 建表/改表需限定 SCHEMA.TABLE 才会落到当前 schema，否则建到登录账号自己的 schema 下
+   */
+  oracleSchema?: string;
   /** clickhouse 表引擎（默认 MergeTree） */
   engine?: string;
   /** 表名覆盖（SQLite rebuild 复用同一渲染，固定临时表名） */
@@ -327,7 +334,7 @@ export function emitCreateDdl(
     case 'sqlite':
       return [emitSqliteCreate(name, ine, table)];
     case 'oracle':
-      return emitOracleCreate(table, name, ine);
+      return emitOracleCreate(table, name, ine, opts.oracleSchema);
     case 'mssql':
       return emitMssqlCreate(table, name, ine, opts.mssqlDatabase);
     case 'clickhouse':
@@ -402,16 +409,22 @@ function emitSqliteCreate(name: string, ine: string, table: CanonicalTable): str
   return `CREATE TABLE${ine} ${q(name)} (\n  ${defs.join(',\n  ')}\n)`;
 }
 
-function emitOracleCreate(table: CanonicalTable, name: string, ine: string): string[] {
+/** Oracle 表名限定符：有 schema 时输出 "SCHEMA"."TABLE"，否则仅 "TABLE"（落到登录账号自己的 schema） */
+function oracleTableRef(table: string, schema?: string): string {
+  return schema ? `${quote('oracle', schema)}.${quote('oracle', table)}` : quote('oracle', table);
+}
+
+function emitOracleCreate(table: CanonicalTable, name: string, ine: string, schema?: string): string[] {
   const q = (n: string) => quote('oracle', n);
+  const tq = (n: string) => oracleTableRef(n, schema);
   const defs = table.columns.map((col) => oracleColumnDef(col));
   if (table.primaryKey.length > 0) {
     defs.push(`PRIMARY KEY (${table.primaryKey.map(q).join(', ')})`);
   }
-  const out = [`CREATE TABLE${ine} ${q(name)} (\n  ${defs.join(',\n  ')}\n)`];
-  if (table.comment) out.push(`COMMENT ON TABLE ${q(name)} IS '${esc(table.comment)}'`);
+  const out = [`CREATE TABLE${ine} ${tq(name)} (\n  ${defs.join(',\n  ')}\n)`];
+  if (table.comment) out.push(`COMMENT ON TABLE ${tq(name)} IS '${esc(table.comment)}'`);
   for (const col of table.columns) {
-    if (col.comment) out.push(`COMMENT ON COLUMN ${q(name)}.${q(col.name)} IS '${esc(col.comment)}'`);
+    if (col.comment) out.push(`COMMENT ON COLUMN ${tq(name)}.${q(col.name)} IS '${esc(col.comment)}'`);
   }
   return out;
 }
@@ -839,56 +852,57 @@ function emitSqliteRebuild(
 
 // ---------------------------------------------------------------- Oracle
 
-function emitOracleAlter(cs: TableChangeSet, desired: CanonicalTable): string[] {
+function emitOracleAlter(cs: TableChangeSet, desired: CanonicalTable, schema?: string): string[] {
   const q = (n: string) => quote('oracle', n);
+  const tq = (n: string) => oracleTableRef(n, schema);
   const out: string[] = [];
   const byName = new Map(desired.columns.map((c) => [c.name, c]));
   const table = cs.rename ? cs.rename.from : desired.name;
 
   if (cs.comment) {
-    out.push(`COMMENT ON TABLE ${q(table)} IS '${esc(cs.comment.to)}'`);
+    out.push(`COMMENT ON TABLE ${tq(table)} IS '${esc(cs.comment.to)}'`);
   }
 
   for (const r of cs.renamed) {
-    out.push(`ALTER TABLE ${q(table)} RENAME COLUMN ${q(r.from)} TO ${q(r.to)}`);
+    out.push(`ALTER TABLE ${tq(table)} RENAME COLUMN ${q(r.from)} TO ${q(r.to)}`);
     const after = byName.get(r.to);
     if (after && r.definitionChanged) {
-      out.push(`ALTER TABLE ${q(table)} MODIFY (${oracleColumnDef(after)})`);
+      out.push(`ALTER TABLE ${tq(table)} MODIFY (${oracleColumnDef(after)})`);
       if (r.modifiedFields.includes('comment')) {
-        out.push(`COMMENT ON COLUMN ${q(table)}.${q(after.name)} IS '${esc(after.comment)}'`);
+        out.push(`COMMENT ON COLUMN ${tq(table)}.${q(after.name)} IS '${esc(after.comment)}'`);
       }
     }
   }
 
   for (const col of cs.added) {
-    out.push(`ALTER TABLE ${q(table)} ADD (${oracleColumnDef(col)})`);
+    out.push(`ALTER TABLE ${tq(table)} ADD (${oracleColumnDef(col)})`);
     if (col.comment) {
-      out.push(`COMMENT ON COLUMN ${q(table)}.${q(col.name)} IS '${esc(col.comment)}'`);
+      out.push(`COMMENT ON COLUMN ${tq(table)}.${q(col.name)} IS '${esc(col.comment)}'`);
     }
   }
 
   for (const m of cs.modified) {
-    out.push(`ALTER TABLE ${q(table)} MODIFY (${oracleColumnDef(m.after)})`);
+    out.push(`ALTER TABLE ${tq(table)} MODIFY (${oracleColumnDef(m.after)})`);
     if (m.fields.includes('comment')) {
-      out.push(`COMMENT ON COLUMN ${q(table)}.${q(m.after.name)} IS '${esc(m.after.comment)}'`);
+      out.push(`COMMENT ON COLUMN ${tq(table)}.${q(m.after.name)} IS '${esc(m.after.comment)}'`);
     }
   }
 
   for (const name of cs.dropped) {
-    out.push(`ALTER TABLE ${q(table)} DROP COLUMN ${q(name)}`);
+    out.push(`ALTER TABLE ${tq(table)} DROP COLUMN ${q(name)}`);
   }
 
   if (cs.primaryKey) {
     if (cs.primaryKey.from.length > 0) {
-      out.push(`ALTER TABLE ${q(table)} DROP CONSTRAINT ${q(`${table}_pkey`)}`);
+      out.push(`ALTER TABLE ${tq(table)} DROP CONSTRAINT ${q(`${table}_pkey`)}`);
     }
     if (cs.primaryKey.to.length > 0) {
-      out.push(`ALTER TABLE ${q(table)} ADD CONSTRAINT ${q(`${table}_pkey`)} PRIMARY KEY (${cs.primaryKey.to.map(q).join(', ')})`);
+      out.push(`ALTER TABLE ${tq(table)} ADD CONSTRAINT ${q(`${table}_pkey`)} PRIMARY KEY (${cs.primaryKey.to.map(q).join(', ')})`);
     }
   }
 
   if (cs.rename) {
-    out.push(`ALTER TABLE ${q(cs.rename.from)} RENAME TO ${q(cs.rename.to)}`);
+    out.push(`ALTER TABLE ${tq(cs.rename.from)} RENAME TO ${q(cs.rename.to)}`);
   }
   return out;
 }

@@ -426,7 +426,12 @@ export class DatabaseService {
     }
 
     const desired = canonicalizeTableSpec(spec);
-    const statements = emitCreateDdl(kind, desired, { mssqlDatabase: databaseName });
+    const statements = emitCreateDdl(kind, desired, {
+      mssqlDatabase: databaseName,
+      // Oracle 的 databaseName 是 schema 名：建表必须限定 SCHEMA.TABLE，
+      // 否则会落到登录账号自己的 schema（见 oracle.service.ts 的 schemaOf 说明）
+      oracleSchema: kind === 'oracle' ? databaseName : undefined
+    });
     return { dataSource, kind, caps, dbService, tableName, statements, error: '' };
   }
 
@@ -557,12 +562,14 @@ export class DatabaseService {
       }
     }
 
-    const alterDdlOptions = mssqlPkConstraintName || sapPkConstraintName
-      ? {
-          ...(mssqlPkConstraintName ? { mssqlPkConstraintName } : {}),
-          ...(sapPkConstraintName ? { sapPkConstraintName } : {})
-        }
-      : undefined;
+    const alterDdlOptions: import('../../core/schema/ddl-emitter').AlterDdlOptions | undefined =
+      mssqlPkConstraintName || sapPkConstraintName || kind === 'oracle'
+        ? {
+            ...(mssqlPkConstraintName ? { mssqlPkConstraintName } : {}),
+            ...(sapPkConstraintName ? { sapPkConstraintName } : {}),
+            ...(kind === 'oracle' ? { oracleSchema: databaseName } : {})
+          }
+        : undefined;
     const statements = error ? [] : emitAlterDdl(kind, original, desired, alterDdlOptions);
     return {
       dataSource,
