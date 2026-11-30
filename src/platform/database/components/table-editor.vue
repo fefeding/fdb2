@@ -160,9 +160,11 @@
                           v-model="column.isAutoIncrement" 
                           type="checkbox" 
                           class="form-check-input"
-                          :disabled="!column.isPrimary || !supportsAutoIncrement(column)"
+                          :disabled="props.mode === 'create'
+                            ? !supportsAutoIncrement(column)
+                            : !column.isPrimary || !supportsAutoIncrement(column)"
                           :title="supportsAutoIncrement(column)
-                            ? '自增列将作为唯一主键'
+                            ? '勾选后自动设为主键（自增列必须唯一）'
                             : (props.connection?.type === 'clickhouse'
                               ? 'ClickHouse 不支持自增字段，可在默认值中使用 rowNumberInAllBlocks() 等表达式模拟'
                               : '当前类型不支持自增')"
