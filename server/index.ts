@@ -1,6 +1,7 @@
 import * as http from "node:http";
 import * as https from "node:https";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import { ConnectionService } from './service/connection.service';
 import { DatabaseService } from './service/database/database.service';
 import {
@@ -55,6 +56,8 @@ const REQUIRED_STRING_PARAMS: Record<string, string[]> = {
   '/api/database/exportTableDataToJSON': ['id', 'database', 'table'],
   '/api/database/exportTableDataToExcel': ['id', 'database', 'table'],
   '/api/database/getExportProgress': ['jobId'],
+  '/api/database/readExportFile': ['path'],
+  '/api/database/deleteExportFile': ['path'],
   '/api/database/createDatabase': ['id', 'databaseName'],
   '/api/database/dropDatabase': ['id', 'databaseName'],
   '/api/database/restore': ['id', 'databaseName', 'filePath'],
@@ -547,13 +550,44 @@ const backupScheduler = setInterval(() => {
 // 不阻止进程退出（VSCode 扩展宿主 / CLI 也会导入本模块）
 (backupScheduler as any).unref?.();
 
+/** Web 端另存为流程使用的中间文件目录，与用户主动选择目录的导出文件隔离 */
+function getExportTempDir(): string {
+  return path.join(getDataPath('exports'), '.tmp');
+}
+
+/** 清理崩溃等异常情况下遗留的临时导出文件，避免长期堆积 */
+function cleanupExportTempFiles(): void {
+  const tmpDir = getExportTempDir();
+  if (!fs.existsSync(tmpDir)) return;
+  const ttlHours = Math.max(1, Number(process.env.DB_TOOL_EXPORT_TMP_TTL_HOURS) || 24);
+  const cutoff = Date.now() - ttlHours * 60 * 60 * 1000;
+  try {
+    for (const entry of fs.readdirSync(tmpDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const file = path.join(tmpDir, entry.name);
+      try {
+        if (fs.statSync(file).mtimeMs < cutoff) fs.unlinkSync(file);
+      } catch { /* 文件可能已被清理，忽略 */ }
+    }
+  } catch { /* 目录不可读时静默跳过 */ }
+}
+cleanupExportTempFiles();
+const exportTempSweeper = setInterval(cleanupExportTempFiles, 60 * 60 * 1000);
+(exportTempSweeper as any).unref?.();
+
 
 /** 包一层导出调用：保持原有「返回文件路径」的响应契约，同时记录可轮询的进度。 */
 async function runTableExport<T>(options: any, exportFn: (opts: any) => Promise<T>): Promise<T> {
   const jobId = typeof options?.jobId === 'string' ? options.jobId : undefined;
+  const exportOpts: any = { ...(options || {}), jobId };
+  // Web 端导出只作为另存为的中间产物，写到隔离的临时目录，完成后由前端清理
+  if (exportOpts.temp === true) {
+    exportOpts.path = getExportTempDir();
+    delete exportOpts.temp;
+  }
   startExportJob(jobId);
   try {
-    const result = await exportFn({ ...(options || {}), jobId });
+    const result = await exportFn(exportOpts);
     finishExportJob(jobId, 'completed', { path: typeof result === 'string' ? result : undefined });
     return result;
   } catch (error: any) {
@@ -575,6 +609,36 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
     }
 
     validateStringParams(pathname, body);
+
+    // /api/database/readExportFile：浏览器端“另存为”时读取已生成的导出文件
+    if (pathname === '/api/database/readExportFile') {
+      const exportsDir = path.resolve(getDataPath('exports'));
+      const filePath = path.resolve(requireStringParam(body.path, 'path'));
+      if (filePath !== exportsDir && !filePath.startsWith(exportsDir + path.sep)) {
+        throw new Error('只能读取导出目录中的文件');
+      }
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile()) throw new Error('导出文件不存在或已失效');
+      return {
+        filename: path.basename(filePath),
+        data: fs.readFileSync(filePath).toString('base64')
+      };
+    }
+
+    // /api/database/deleteExportFile：浏览器端另存为完成后删除中间文件
+    if (pathname === '/api/database/deleteExportFile') {
+      const tmpDir = path.resolve(getExportTempDir());
+      const filePath = path.resolve(requireStringParam(body.path, 'path'));
+      if (filePath !== tmpDir && !filePath.startsWith(tmpDir + path.sep)) {
+        throw new Error('只能删除临时导出文件');
+      }
+      if (!fs.existsSync(filePath)) return true;
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile()) throw new Error('目标不是临时导出文件');
+      fs.unlinkSync(filePath);
+      return true;
+    }
+
     if (pathname.startsWith('/api/database/checkHealth/')) {
       const parts = pathname.split('/').filter(Boolean);
       requireStringParam(parts[3], 'id');

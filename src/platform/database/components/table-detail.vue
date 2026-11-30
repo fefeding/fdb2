@@ -400,13 +400,14 @@ import { exportDataToCSV, exportDataToJSON, exportDataToExcel, formatFileName } 
 import { modal } from '@/utils/modal';
 import { toast } from '@/utils/toast';
 import { isNumericType, isBooleanType } from '@/utils/database-types';
-import { isVSCode, isElectron } from '@/base/detect';
+import { isVSCode, isElectron, isBrowser } from '@/base/detect';
 import { isVscodeWebview, vscodePickSaveFolder, vscodeSaveFile, vscodeNotifyExported } from '@/platform/vscode/rpc';
 import { electronPickSaveFolder, electronShowItemInFolder } from '@/utils/electron-files';
+import { pickExportSaveTarget, writeExportFile, type ExportSaveTarget } from '@/utils/download';
 
 /**
- * 桌面端（VSCode / Electron）导出前让用户选择保存目录；Web 端由后端使用默认目录。
- * 返回 undefined 表示用户取消选择。
+ * 桌面端（VSCode / Electron）导出前让用户选择保存目录；Web 端改用保存文件对话框，中间文件放隔离临时目录。
+ * 返回 undefined 表示没有可用的目录选择（沿用后端默认目录），null 表示用户取消。
  */
 async function pickExportDir(): Promise<string | undefined | null> {
   if (isVSCode) return vscodePickSaveFolder();
@@ -414,13 +415,39 @@ async function pickExportDir(): Promise<string | undefined | null> {
   return undefined;
 }
 
-/** 导出成功后的提示：VSCode 走原生通知并定位文件；Electron 直接在文件管理器中显示；其余弹窗展示路径 */
-async function notifyExported(filePath: string) {
+/** Web 端保存对话框的建议文件名，与后端生成的导出文件名保持一致 */
+function browserSaveName(format: 'csv' | 'json' | 'excel' | 'sql'): string {
+  const ext = format === 'excel' ? 'xlsx' : format;
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+  return `${props.table?.name || 'table'}_data_${timestamp}.${ext}`;
+}
+
+/** 导出成功后的提示：VSCode 走原生通知；Electron 在文件管理器中显示；浏览器弹出另存为对话框 */
+async function notifyExported(filePath: string, saveTarget?: ExportSaveTarget | null) {
   if (isVscodeWebview()) {
     vscodeNotifyExported(filePath);
     return;
   }
   if (isElectron && electronShowItemInFolder(filePath)) return;
+  if (isBrowser && filePath) {
+    try {
+      const result = await writeExportFile(saveTarget ?? { useDownload: true }, filePath);
+      if (result.cancelled) return;
+      if (result.path) {
+        await modal.success(t('tableDetail.exportSaved', { path: result.path }));
+      } else {
+        await modal.success(t('tableDetail.exportDownloaded'));
+      }
+      return;
+    } catch (error) {
+      console.error('另存导出文件失败:', error);
+      await modal.warning(t('tableDetail.exportSaveFailed', {
+        msg: (error as any)?.message || '',
+        path: filePath
+      }));
+      return;
+    }
+  }
   await modal.success(t('tableDetail.exportSuccess', { path: filePath }));
 }
 
@@ -906,6 +933,13 @@ function closeExportDropdown() {
 
 async function exportTableData(format: 'csv' | 'json' | 'excel') {
   closeExportDropdown();
+  // Web 端必须在用户手势内弹保存对话框；导出完成后再写入该文件
+  let browserSaveTarget: ExportSaveTarget | null | undefined;
+  if (isBrowser) {
+    browserSaveTarget = await pickExportSaveTarget(browserSaveName(format));
+    if (browserSaveTarget === null) return;
+  }
+
   const outcome = await runExport(async ({ jobId }) => {
     try {
       if (!props.connection || !props.database || !props.table?.name) {
@@ -914,11 +948,12 @@ async function exportTableData(format: 'csv' | 'json' | 'excel') {
       }
 
       // 桌面端：先让用户选择保存位置（目录），再传给后端
-      let options: { path?: string; jobId: string };
+      let options: { path?: string; jobId: string; temp?: boolean };
       const dir = await pickExportDir();
       if (dir === null) return null; // 用户取消选择
       options = { jobId };
       if (dir) options.path = dir;
+      else if (isBrowser) options.temp = true;
 
       // 调用后端API导出表数据
       let response;
@@ -962,7 +997,7 @@ async function exportTableData(format: 'csv' | 'json' | 'excel') {
   // 通知在导出态结束后再做，避免弹窗停留期间按钮一直显示「正在导出中」
   if (!outcome) return;
   if (outcome.ok) {
-    await notifyExported(outcome.path);
+    await notifyExported(outcome.path, browserSaveTarget);
   } else {
     await modal.error(t('tableDetail.exportFailed') + ': ' + outcome.msg);
   }
@@ -1035,6 +1070,12 @@ async function exportTableStructure() {
 
 async function exportTableDataSQL() {
   closeExportDropdown();
+  let browserSaveTarget: ExportSaveTarget | null | undefined;
+  if (isBrowser) {
+    browserSaveTarget = await pickExportSaveTarget(browserSaveName('sql'));
+    if (browserSaveTarget === null) return;
+  }
+
   const outcome = await runExport(async ({ jobId }) => {
     try {
       if (!props.connection || !props.database || !props.table?.name) {
@@ -1043,11 +1084,12 @@ async function exportTableDataSQL() {
       }
 
       // 桌面端：先让用户选择保存位置（目录），再传给后端
-      let options: { path?: string; jobId: string };
+      let options: { path?: string; jobId: string; temp?: boolean };
       const dir = await pickExportDir();
       if (dir === null) return null; // 用户取消选择
       options = { jobId };
       if (dir) options.path = dir;
+      else if (isBrowser) options.temp = true;
 
       // 调用后端API导出表数据
       const response = await databaseService.exportTableDataToSQL(
@@ -1067,7 +1109,7 @@ async function exportTableDataSQL() {
 
   if (!outcome) return;
   if (outcome.ok) {
-    await notifyExported(outcome.path);
+    await notifyExported(outcome.path, browserSaveTarget);
   } else {
     await modal.error(t('tableDetail.exportFailed') + ': ' + outcome.msg);
   }
