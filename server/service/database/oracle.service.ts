@@ -178,7 +178,9 @@ export class OracleService extends BaseDatabaseService {
         name: (row.name || '').toLowerCase(),
         type: row.type + (row.length ? `(${row.length})` : ''),
         nullable: row.nullable === 'Y',
-        defaultValue: row.defaultvalue,
+        // 旧式 sequence+trigger 自增列的 DATA_DEFAULT 是 '"S"."SEQ"."NEXTVAL"',
+        // 已由 isAutoIncrement 表达；若再当默认值输出会与 GENERATED ... AS IDENTITY 并存导致语法冲突。
+        defaultValue: sequenceColumns.includes((row.name || '').toLowerCase()) ? undefined : row.defaultvalue,
         isPrimary: primaryKeys.includes((row.name || '').toLowerCase()),
         isAutoIncrement: row.isidentity === 'YES' || sequenceColumns.includes((row.name || '').toLowerCase()),
         length: row.length,
@@ -556,35 +558,10 @@ export class OracleService extends BaseDatabaseService {
       // 生成CREATE TABLE语句
       // 注意：Oracle 不支持 `CREATE TABLE IF NOT EXISTS` 语法，直接生成 CREATE TABLE。
       schemaSql += `-- 表结构: ${table.name}\n`;
-      schemaSql += `CREATE TABLE ${this.quoteIdentifier(table.name)} (\n`;
-
-      // 添加列定义
-      // 注意：Oracle 语法要求 `GENERATED ... AS IDENTITY` 出现在 NOT NULL / DEFAULT 之前。
-      const columnDefinitions = columns.map(column => {
-        let definition = `  ${this.quoteIdentifier(column.name)} ${column.type}`;
-        if (column.isAutoIncrement) definition += ' GENERATED ALWAYS AS IDENTITY';
-        if (!column.nullable) definition += ' NOT NULL';
-        if (column.defaultValue !== undefined && column.defaultValue !== null) {
-          // 特殊关键字处理
-          const upperDefault = column.defaultValue.toString().toUpperCase();
-          if (upperDefault === 'CURRENT_TIMESTAMP' || upperDefault === 'NOW()' || upperDefault === 'CURRENT_DATE') {
-            definition += ` DEFAULT ${upperDefault}`;
-          } else {
-            definition += ` DEFAULT ${column.defaultValue === null ? 'NULL' : `'${column.defaultValue}'`}`;
-          }
-        }
-        return definition;
-      });
-
-      // 添加主键
-      const primaryKeyColumns = columns.filter(column => column.isPrimary);
-      if (primaryKeyColumns.length > 0) {
-        const primaryKeyNames = primaryKeyColumns.map(column => this.quoteIdentifier(column.name)).join(', ');
-        columnDefinitions.push(`  PRIMARY KEY (${primaryKeyNames})`);
-      }
-
-      schemaSql += columnDefinitions.join(',\n');
-      schemaSql += '\n);\n\n';
+      // 与建表/改表/同步共用同一 DDL 出口：DEFAULT 在 NOT NULL 之前、标识符大写、
+      // sequence 列只输出 IDENTITY（不再和 DEFAULT "...NEXTVAL" 并存）。
+      schemaSql += emitCreateDdl('oracle', canonicalizeTableEntity({ name: table.name, columns }), { oracleSchema: databaseName })[0];
+      schemaSql += ';\n\n';
 
       // 添加索引
       for (const index of indexes) {

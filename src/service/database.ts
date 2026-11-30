@@ -549,6 +549,13 @@ export class DatabaseService {
   }
 
   /**
+   * 导出单张表的结构 SQL（DDL），与整库导出共用后端 emitCreateDdl
+   */
+  async exportTableSchema(connectionId: string, databaseName: string, tableName: string) {
+    return request('/api/database/exportTableSchema', { id: connectionId, databaseName, tableName });
+  }
+
+  /**
    * 查看数据库日志
    * 后端返回：{ success: boolean, logs: any[] }
    */

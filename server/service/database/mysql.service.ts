@@ -506,34 +506,11 @@ export class MySQLService extends BaseDatabaseService {
 
       // 生成CREATE TABLE语句
       schemaSql += `-- 表结构: ${table.name}\n`;
-      schemaSql += `CREATE TABLE IF NOT EXISTS \`${table.name}\` (\n`;
-
-      // 添加列定义
-      const columnDefinitions = columns.map(column => {
-        let definition = `  \`${column.name}\` ${column.type}`;
-        if (!column.nullable) definition += ' NOT NULL';
-        if (column.defaultValue !== undefined) {
-          // 特殊关键字处理
-          const upperDefault = column.defaultValue.toString().toUpperCase();
-          if (upperDefault === 'CURRENT_TIMESTAMP' || upperDefault === 'NOW()' || upperDefault === 'CURRENT_DATE') {
-            definition += ` DEFAULT ${upperDefault}`;
-          } else {
-            definition += ` DEFAULT ${column.defaultValue === null ? 'NULL' : `'${column.defaultValue}'`}`;
-          }
-        }
-        if (column.isAutoIncrement) definition += ' AUTO_INCREMENT';
-        return definition;
-      });
-
-      // 添加主键
-      const primaryKeyColumns = columns.filter(column => column.isPrimary);
-      if (primaryKeyColumns.length > 0) {
-        const primaryKeyNames = primaryKeyColumns.map(column => `\`${column.name}\``).join(', ');
-        columnDefinitions.push(`  PRIMARY KEY (${primaryKeyNames})`);
+      // 与建表/改表/同步共用同一 DDL 出口：默认值按方言渲染（函数默认值不加引号、数字默认值不加引号）。
+      for (const stmt of emitCreateDdl('mysql', canonicalizeTableEntity({ name: table.name, columns }), { ifNotExists: true })) {
+        schemaSql += stmt + ';\n';
       }
-
-      schemaSql += columnDefinitions.join(',\n');
-      schemaSql += '\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;\n\n';
+      schemaSql += '\n';
 
       // 添加索引
       for (const index of indexes) {
@@ -770,67 +747,50 @@ export class MySQLService extends BaseDatabaseService {
   /**
    * 批量插入数据
    */
-  async bulkInsert(dataSource: DataSource, databaseName: string, tableName: string, data: any[], overrideExisting: boolean = false): Promise<void> {
+  async bulkInsert(dataSource: DataSource, databaseName: string, tableName: string, data: any[], overrideExisting: boolean = false, primaryKey: string[] = []): Promise<void> {
     if (data.length === 0) return;
 
     const columns = Object.keys(data[0]);
-    const placeholders = data.map(() => 
+    const placeholders = data.map(() =>
       `(${columns.map(() => '?').join(', ')})`
     ).join(', ');
 
-    // 处理JSON类型的数据，将对象序列化为JSON字符串
-    const values = data.flatMap(row => 
+    // Date 必须原样交给 mysql2 按 timezone 配置绑定（JSON.stringify 会 UTC 化并偏移时区）
+    const values = data.flatMap(row =>
       columns.map(column => {
         const value = row[column];
-        // 如果值是对象且不是null，则序列化为JSON字符串
-        if (value !== null && typeof value === 'object') {
-          return JSON.stringify(value);
-        }
+        if (value instanceof Date) return value;
+        if (value !== null && typeof value === 'object') return JSON.stringify(value);
         return value;
       })
     );
 
     let sql = `INSERT INTO \`${tableName}\` (${columns.map(col => `\`${col}\``).join(', ')}) VALUES ${placeholders}`;
-    
-    if (overrideExisting) {
-      // 使用 ON DUPLICATE KEY UPDATE 来更新已存在的数据
-      const updateClauses = columns.map(col => `\`${col}\` = VALUES(\`${col}\`)`).join(', ');
-      sql += ` ON DUPLICATE KEY UPDATE ${updateClauses}`;
-    } else {
-      // 使用 INSERT IGNORE 来忽略已存在的数据
-      sql = sql.replace('INSERT INTO', 'INSERT IGNORE INTO');
-    }
-    
+    // 冲突处理走共享出口：ON DUPLICATE KEY UPDATE 自赋值代替 INSERT IGNORE——
+    // 后者会把类型转换/非空约束等真实错误降级为 warning 并静默改写数据。
+    sql += this.buildInsertConflict('mysql', columns, primaryKey, overrideExisting, values).tail;
+
     await dataSource.query(sql, values);
   }
 
   /**
    * 插入单条数据
    */
-  async insertData(dataSource: DataSource, databaseName: string, tableName: string, data: any, overrideExisting: boolean = false): Promise<void> {
+  async insertData(dataSource: DataSource, databaseName: string, tableName: string, data: any, overrideExisting: boolean = false, primaryKey: string[] = []): Promise<void> {
     const columns = Object.keys(data);
     const placeholders = columns.map(() => '?').join(', ');
-    
-    // 处理JSON类型的数据，将对象序列化为JSON字符串
+
+    // Date 必须原样交给 mysql2 按其 timezone 配置绑定；JSON.stringify 会把它变成
+    // UTC ISO 串（'2024-01-01T00:00:00.000Z'），写进 DATETIME 后偏移 8 小时。
     const values = columns.map(column => {
       const value = data[column];
-      // 如果值是对象且不是null，则序列化为JSON字符串
-      if (value !== null && typeof value === 'object') {
-        return JSON.stringify(value);
-      }
+      if (value instanceof Date) return value;
+      if (value !== null && typeof value === 'object') return JSON.stringify(value);
       return value;
     });
 
     let sql = `INSERT INTO \`${tableName}\` (${columns.map(col => `\`${col}\``).join(', ')}) VALUES (${placeholders})`;
-    
-    if (overrideExisting) {
-      // 使用 ON DUPLICATE KEY UPDATE 来更新已存在的数据
-      const updateClauses = columns.map(col => `\`${col}\` = VALUES(\`${col}\`)`).join(', ');
-      sql += ` ON DUPLICATE KEY UPDATE ${updateClauses}`;
-    } else {
-      // 使用 INSERT IGNORE 来忽略已存在的数据
-      sql = sql.replace('INSERT INTO', 'INSERT IGNORE INTO');
-    }
+    sql += this.buildInsertConflict('mysql', columns, primaryKey, overrideExisting, values).tail;
 
     await dataSource.query(sql, values);
   }

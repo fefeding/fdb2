@@ -1124,6 +1124,14 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       return { success: true, schema };
     }
 
+    // /api/database/exportTableSchema —— 单表结构导出，与整库导出共用 emitCreateDdl
+    if (pathname === '/api/database/exportTableSchema') {
+      const { id, databaseName, tableName } = body;
+      if (!id || !databaseName || !tableName) throw Error('Missing parameters: id, databaseName, tableName');
+      const schema = await databaseService.exportTableSchema(id, databaseName, tableName);
+      return { success: true, schema };
+    }
+
     // /api/database/viewLogs
     if (pathname === '/api/database/viewLogs') {
       const { id, databaseName, limit = 100 } = body;

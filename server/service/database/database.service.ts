@@ -21,6 +21,7 @@ import {
 import { canonicalizeTableEntity, canonicalizeTableSpec } from '../../core/schema/canonical';
 import { diffTable } from '../../core/schema/diff';
 import { ddlCapabilities, emitAlterDdl, emitCreateDdl, tableNameEquals } from '../../core/schema/ddl-emitter';
+import { convertRowsForTarget, safeBatchSize } from '../../core/schema/sync-value-mapper';
 import type { DdlCapability, DdlExecuteResult, DdlPreview, TableSpec } from '../../model/ddl-spec';
 import {
   compareCrossDbTable,
@@ -572,11 +573,21 @@ export class DatabaseService {
       }
     }
 
+    // SQL Server：默认值约束名同样是自动生成的，只要某列要删/改默认值就需回查真实名。
+    let mssqlDefaultConstraintNames: Record<string, string> | undefined;
+    if (!error && kind === 'mssql' && changeSet.modified.some((m) => m.fields.includes('default'))) {
+      const svc = dbService as any;
+      if (typeof svc.getDefaultConstraintNames === 'function') {
+        mssqlDefaultConstraintNames = await svc.getDefaultConstraintNames(dataSource, databaseName, tableName);
+      }
+    }
+
     const alterDdlOptions: import('../../core/schema/ddl-emitter').AlterDdlOptions | undefined =
-      mssqlPkConstraintName || sapPkConstraintName || kind === 'oracle'
+      mssqlPkConstraintName || sapPkConstraintName || mssqlDefaultConstraintNames || kind === 'oracle'
         ? {
             ...(mssqlPkConstraintName ? { mssqlPkConstraintName } : {}),
             ...(sapPkConstraintName ? { sapPkConstraintName } : {}),
+            ...(mssqlDefaultConstraintNames ? { mssqlDefaultConstraintNames } : {}),
             ...(kind === 'oracle' ? { oracleSchema: databaseName } : {})
           }
         : undefined;
@@ -702,15 +713,20 @@ export class DatabaseService {
         // 获取源表结构
         const tableStructure = await sourceService.getTableStructure(sourceDataSource, source.database, sourceTableName);
         const columns = tableStructure.columns;
-        
+        const targetKind = targetService.getDatabaseType() as DialectKind;
+
         // 同步表结构
         if (options.syncStructure) {
           console.log(`开始同步表结构: ${sourceTableName} -> ${target.tableName}`);
           tableSyncResult.messages.push(`开始同步表结构: ${sourceTableName} -> ${target.tableName}`);
           
-          // 检查目标表是否存在
+          // 检查目标表是否存在：Oracle/PG 等方言的数据字典返回的表名大小写与配置里写的不一致
+          // （Oracle 返回 T_ACCOUNT，配置常写 t_account），=== 会误判为"不存在"进而 CREATE 触发 ORA-00955。
+          // 复用与建表重名检测相同的方言语义判断，ClickHouse/MongoDB 仍严格区分大小写。
           const targetTables = await targetService.getTables(targetDataSource, targetDatabaseName);
-          const tableExists = targetTables.some(t => t.name === target.tableName);
+          const tableExists = targetTables.some(t =>
+            tableNameEquals(targetKind, String(t?.name ?? ''), String(target.tableName))
+          );
 
           if (tableExists) {
             if (options.dropIfExists) {
@@ -735,9 +751,31 @@ export class DatabaseService {
         // 同步表数据
         if (options.syncData) {
           tableSyncResult.messages.push(`开始同步表数据: ${sourceTableName} -> ${target.tableName}`);
-          
-          // 获取源表数据（分批获取，避免内存问题）
-          const batchSize = 1000;
+
+          // 数据阶段与 DDL 阶段对称：按「目标列类型」转换值（布尔/位/零日期/空串/自增列），
+          // 否则 PG boolean → SQLite、MySQL BIT → Oracle、PG GENERATED ALWAYS 等组合会直接报错。
+          let targetColumns: any[] = columns;
+          if (targetKind !== 'mongodb') {
+            targetColumns = await targetService.getColumns(targetDataSource, targetDatabaseName, target.tableName);
+          }
+          const targetCanonicalTable = targetKind === 'mongodb'
+            ? { columns: [] as any[], primaryKey: [] as string[] }
+            : canonicalizeTableEntity({ name: target.tableName, columns: targetColumns });
+          const targetCanonical = targetCanonicalTable.columns;
+          const targetPrimaryKeys = targetCanonicalTable.primaryKey;
+          const sourceKind = sourceService.getDatabaseType() as DialectKind;
+          // overrideExisting 只在有标准 upsert 语法的方言生效；其余方言显式告警，不静默失效
+          if (options.overrideExisting && !targetService.supportsInsertConflict(targetKind)) {
+            tableSyncResult.messages.push(
+              `目标数据库（${targetKind}）不支持「覆盖已存在数据」，重复键将按普通 INSERT 处理并可能报错`
+            );
+          }
+
+          // 分页读取 + 分批写入：批大小按目标方言的绑定变量上限计算（MSSQL 2100、SQLite 999）
+          const readPageSize = 1000;
+          const batchSize = Math.max(1, safeBatchSize(targetKind, targetCanonical.length || 1, readPageSize));
+          // OFFSET 分页无 ORDER BY 时跨页可能重复/漏行；用源表主键生成各方言的稳定排序键
+          const syncOrderBy = sourceService.getSyncOrderBy(columns);
           let page = 1;
           let totalRows = 0;
 
@@ -750,7 +788,9 @@ export class DatabaseService {
               source.database,
               sourceTableName,
               page,
-              batchSize
+              readPageSize,
+              undefined,
+              syncOrderBy
             )).data;
 
             if (sourceData.length === 0) {
@@ -758,15 +798,46 @@ export class DatabaseService {
             }
 
             // 插入数据到目标表；文档库的 ObjectId/嵌套对象不能直接绑定给关系库驱动。
-            const rowsForTarget = targetService.getDatabaseType() === 'mongodb'
-              ? sourceData
-              : normalizeSyncRowsForRelational(sourceData);
-            if (options.bulkInsert) {
-              await targetService.bulkInsert(targetDataSource, targetDatabaseName, target.tableName, rowsForTarget, options.overrideExisting);
+            let rowsForTarget: Record<string, any>[];
+            if (targetKind === 'mongodb') {
+              rowsForTarget = sourceData;
             } else {
-              for (const row of rowsForTarget) {
-                await targetService.insertData(targetDataSource, targetDatabaseName, target.tableName, row, options.overrideExisting);
+              const converted = convertRowsForTarget(sourceData, {
+                targetKind,
+                targetColumns: targetCanonical,
+                sourceKind
+              });
+              if (converted.skippedAutoIncrementColumns.length > 0) {
+                const skipped = converted.skippedAutoIncrementColumns.join(', ');
+                tableSyncResult.messages.push(`自增列由目标库生成，未显式写入: ${skipped}`);
               }
+              if (converted.unmatchedKeys.length > 0) {
+                tableSyncResult.messages.push(`目标表无对应列，已跳过: ${converted.unmatchedKeys.join(', ')}`);
+              }
+              rowsForTarget = normalizeSyncRowsForRelational(converted.rows);
+            }
+            // 本页所有批次在同一事务内提交：中途失败时整页回滚，不留半批数据。
+            // 无事务能力的方言（ClickHouse/MongoDB）与测试桩降级为逐批直接写入。
+            const writeRows = async (writer: any) => {
+              for (let i = 0; i < rowsForTarget.length; i += batchSize) {
+                const batch = rowsForTarget.slice(i, i + batchSize);
+                if (options.bulkInsert) {
+                  await targetService.bulkInsert(writer, targetDatabaseName, target.tableName, batch, options.overrideExisting, targetPrimaryKeys);
+                } else {
+                  for (const row of batch) {
+                    await targetService.insertData(writer, targetDatabaseName, target.tableName, row, options.overrideExisting, targetPrimaryKeys);
+                  }
+                }
+              }
+            };
+            const canTransaction =
+              targetKind !== 'mongodb' &&
+              targetKind !== 'clickhouse' &&
+              typeof (targetDataSource as any).transaction === 'function';
+            if (canTransaction) {
+              await (targetDataSource as any).transaction(async (manager: any) => writeRows(manager));
+            } else {
+              await writeRows(targetDataSource);
             }
 
             totalRows += sourceData.length;
@@ -1064,6 +1135,49 @@ export class DatabaseService {
     const dataSource = await this.connectionService.getActiveConnection(connectionId, databaseName);
     const databaseService = this.getDatabaseService(dataSource.options.type as string);
     return databaseService.exportSchema(dataSource, databaseName);
+  }
+
+  /**
+   * 导出单张表的结构 SQL（表详情「导出表结构」用）。
+   *
+   * 与整库 exportSchema 共用同一 DDL 出口 emitCreateDdl，避免前端再自拼 CREATE TABLE
+   * （前端自拼会把复合主键写成多个 PRIMARY KEY、函数默认值加引号、自增/注释语法按 MySQL 写死）。
+   * 索引与外键沿用各方言 quoteIdentifier，保证与整库导出一致。
+   */
+  async exportTableSchema(connectionId: string, databaseName: string, tableName: string): Promise<string> {
+    const dataSource = await this.connectionService.getActiveConnection(connectionId, databaseName);
+    const kind = dataSource.options.type as string;
+    const databaseService = this.getDatabaseService(kind) as any;
+
+    // ClickHouse 的 exportSchema 走 SHOW CREATE TABLE（引擎原生 DDL，最忠实），直接从整库结果里取
+    // `SHOW CREATE TABLE` 语句；其余方言按实时列/索引/外键经 emitCreateDdl 渲染。
+    if (kind === 'clickhouse') {
+      const full = await databaseService.exportSchema(dataSource, databaseName);
+      const match = new RegExp(`CREATE TABLE[^;]*${tableName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^;]*;`, 'i').exec(full);
+      return match ? match[0] + '\n' : full;
+    }
+
+    const columns = await databaseService.getColumns(dataSource, databaseName, tableName);
+    const indexes = await databaseService.getIndexes(dataSource, databaseName, tableName);
+    const foreignKeys = await databaseService.getForeignKeys(dataSource, databaseName, tableName);
+    const canonical = canonicalizeTableEntity({ name: tableName, columns });
+    const q = (n: string) => databaseService.quoteIdentifier(n);
+
+    let sql = `-- 表结构: ${tableName}\n`;
+    for (const stmt of emitCreateDdl(kind as any, canonical, { oracleSchema: databaseName })) {
+      sql += stmt + ';\n';
+    }
+    sql += '\n';
+    for (const index of indexes) {
+      if (index.type === 'PRIMARY' || index.name.toUpperCase() === 'PRIMARY') continue;
+      sql += `CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${q(index.name)} ON ${q(tableName)} (${index.columns.map(q).join(', ')});\n`;
+    }
+    for (const fk of foreignKeys) {
+      sql += `ALTER TABLE ${q(tableName)} ADD CONSTRAINT ${q(fk.name)} FOREIGN KEY (${q(fk.column)}) ` +
+        `REFERENCES ${q(fk.referencedTable)} (${q(fk.referencedColumn)})` +
+        `${fk.onDelete ? ` ON DELETE ${fk.onDelete}` : ''}${fk.onUpdate ? ` ON UPDATE ${fk.onUpdate}` : ''};\n`;
+    }
+    return sql;
   }
 
   /**

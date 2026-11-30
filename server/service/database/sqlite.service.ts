@@ -219,28 +219,11 @@ export class SQLiteService extends BaseDatabaseService {
 
       // 生成CREATE TABLE语句
       schemaSql += `-- 表结构: ${table.name}\n`;
-      schemaSql += `CREATE TABLE IF NOT EXISTS ${this.quoteIdentifier(table.name)} (\n`;
-
-      // 添加列定义
-      const columnDefinitions = columns.map(column => {
-        let definition = `  ${this.quoteIdentifier(column.name)} ${column.type}`;
-        if (!column.nullable) definition += ' NOT NULL';
-        if (column.defaultValue !== undefined && column.defaultValue !== null) {
-          // 特殊关键字处理
-          const upperDefault = column.defaultValue.toString().toUpperCase();
-          if (upperDefault === 'CURRENT_TIMESTAMP' || upperDefault === 'NOW()' || upperDefault === 'CURRENT_DATE') {
-            definition += ` DEFAULT ${upperDefault}`;
-          } else {
-            definition += ` DEFAULT ${column.defaultValue === null ? 'NULL' : `'${column.defaultValue}'`}`;
-          }
-        }
-        if (column.isPrimary && column.isAutoIncrement) definition += ' PRIMARY KEY AUTOINCREMENT';
-        else if (column.isPrimary) definition += ' PRIMARY KEY';
-        return definition;
-      });
-
-      schemaSql += columnDefinitions.join(',\n');
-      schemaSql += '\n);\n\n';
+      // 与建表/改表/同步共用同一 DDL 出口：复合主键为表级约束、自增主键强制字面 INTEGER、默认值按方言渲染。
+      for (const stmt of emitCreateDdl('sqlite', canonicalizeTableEntity({ name: table.name, columns }), { ifNotExists: true })) {
+        schemaSql += stmt + ';\n';
+      }
+      schemaSql += '\n';
 
       // 添加索引
       for (const index of indexes) {
@@ -588,32 +571,34 @@ export class SQLiteService extends BaseDatabaseService {
   /**
    * 批量插入数据
    */
-  async bulkInsert(dataSource: DataSource, databaseName: string, tableName: string, data: any[]): Promise<void> {
+  async bulkInsert(dataSource: DataSource, databaseName: string, tableName: string, data: any[], overrideExisting: boolean = false, primaryKey: string[] = []): Promise<void> {
     if (data.length === 0) return;
 
     const columns = Object.keys(data[0]);
-    const placeholders = data.map(() => 
+    const placeholders = data.map(() =>
       `(${columns.map(() => '?').join(', ')})`
     ).join(', ');
 
-    const values = data.flatMap(row => 
+    const values = data.flatMap(row =>
       columns.map(column => row[column])
     );
 
-    const sql = `INSERT INTO "${tableName}" (${columns.map(col => `"${col}"`).join(', ')}) VALUES ${placeholders}`;
-    
+    let sql = `INSERT INTO "${tableName}" (${columns.map(col => `"${col}"`).join(', ')}) VALUES ${placeholders}`;
+    sql += this.buildInsertConflict('sqlite', columns, primaryKey, overrideExisting, values).tail;
+
     await dataSource.query(sql, values);
   }
 
   /**
    * 插入单条数据
    */
-  async insertData(dataSource: DataSource, databaseName: string, tableName: string, data: any): Promise<void> {
+  async insertData(dataSource: DataSource, databaseName: string, tableName: string, data: any, overrideExisting: boolean = false, primaryKey: string[] = []): Promise<void> {
     const columns = Object.keys(data);
     const placeholders = columns.map(() => '?').join(', ');
     const values = columns.map(column => data[column]);
 
-    const sql = `INSERT INTO "${tableName}" (${columns.map(col => `"${col}"`).join(', ')}) VALUES (${placeholders})`;
+    let sql = `INSERT INTO "${tableName}" (${columns.map(col => `"${col}"`).join(', ')}) VALUES (${placeholders})`;
+    sql += this.buildInsertConflict('sqlite', columns, primaryKey, overrideExisting, values).tail;
 
     await dataSource.query(sql, values);
   }

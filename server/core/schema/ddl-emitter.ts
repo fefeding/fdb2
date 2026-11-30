@@ -92,19 +92,252 @@ function normalizeClickHouseType(type: string): string {
 }
 
 /**
- * CanonicalColumn → 类型串（canonical 化的逆投影；自定义类型全串原样）
- *
- * kind 必填：仅填了基础类型名（VARCHAR）而未填长度时，MySQL 等方言下必须补默认参数，
- * 否则会生成 `VARCHAR` 这类非法类型（ER_PARSE_ERROR）。默认参数见 type-defaults。
+ * 跨方言类型映射。canonical 的 baseType 是「源库方言的大写类型名」，
+ * 渲染到目标方言时必须翻译，否则 MySQL 的 TINYINT/DATETIME/VARCHAR 会原样
+ * 漏进 Oracle，生成 ORA-00902/ORA-03076。集中在此，所有 CREATE/ALTER 出口共用。
+ */
+interface MappedType {
+  baseType: string;
+  length?: number;
+  precision?: number;
+  scale?: number;
+}
+interface TypeAlias {
+  baseType: string;
+  length?: number;
+  precision?: number;
+  scale?: number;
+  /** 源类型参数对目标无意义（如 TEXT→CLOB），丢弃 */
+  dropParams?: boolean;
+}
+
+const ORACLE_TYPES: Record<string, TypeAlias> = {
+  VARCHAR: { baseType: 'VARCHAR2' },
+  'CHARACTER VARYING': { baseType: 'VARCHAR2' },
+  NVARCHAR: { baseType: 'NVARCHAR2' },
+  'NATIONAL CHARACTER VARYING': { baseType: 'NVARCHAR2' },
+  TINYINT: { baseType: 'NUMBER', precision: 3, scale: 0 },
+  SMALLINT: { baseType: 'NUMBER', precision: 5, scale: 0 },
+  MEDIUMINT: { baseType: 'NUMBER', precision: 7, scale: 0 },
+  INT: { baseType: 'NUMBER', precision: 10, scale: 0 },
+  INTEGER: { baseType: 'NUMBER', precision: 10, scale: 0 },
+  BIGINT: { baseType: 'NUMBER', precision: 19, scale: 0 },
+  SMALLSERIAL: { baseType: 'NUMBER', precision: 5, scale: 0 },
+  SERIAL: { baseType: 'NUMBER', precision: 10, scale: 0 },
+  BIGSERIAL: { baseType: 'NUMBER', precision: 19, scale: 0 },
+  BOOLEAN: { baseType: 'NUMBER', precision: 1, scale: 0 },
+  BOOL: { baseType: 'NUMBER', precision: 1, scale: 0 },
+  BIT: { baseType: 'NUMBER', precision: 1, scale: 0 },
+  DATETIME: { baseType: 'DATE', dropParams: true },
+  UUID: { baseType: 'VARCHAR2', length: 36 },
+  JSON: { baseType: 'CLOB', dropParams: true },
+  TINYTEXT: { baseType: 'CLOB', dropParams: true },
+  TEXT: { baseType: 'CLOB', dropParams: true },
+  MEDIUMTEXT: { baseType: 'CLOB', dropParams: true },
+  LONGTEXT: { baseType: 'CLOB', dropParams: true },
+  CLOB: { baseType: 'CLOB', dropParams: true },
+  BINARY: { baseType: 'BLOB', dropParams: true },
+  VARBINARY: { baseType: 'BLOB', dropParams: true },
+  TINYBLOB: { baseType: 'BLOB', dropParams: true },
+  BLOB: { baseType: 'BLOB', dropParams: true },
+  MEDIUMBLOB: { baseType: 'BLOB', dropParams: true },
+  LONGBLOB: { baseType: 'BLOB', dropParams: true },
+  BYTEA: { baseType: 'BLOB', dropParams: true },
+  'DOUBLE PRECISION': { baseType: 'NUMBER' }
+};
+
+const PG_TYPES: Record<string, TypeAlias> = {
+  VARCHAR2: { baseType: 'VARCHAR' },
+  NVARCHAR2: { baseType: 'VARCHAR' },
+  NUMBER: { baseType: 'NUMERIC' },
+  TINYINT: { baseType: 'SMALLINT' },
+  MEDIUMINT: { baseType: 'INTEGER' },
+  'INT UNSIGNED': { baseType: 'INTEGER' },
+  'BIGINT UNSIGNED': { baseType: 'BIGINT' },
+  DATETIME: { baseType: 'TIMESTAMP', dropParams: true },
+  DATETIME2: { baseType: 'TIMESTAMP' },
+  SMALLSERIAL: { baseType: 'SMALLINT', dropParams: true },
+  SERIAL: { baseType: 'INTEGER', dropParams: true },
+  BIGSERIAL: { baseType: 'BIGINT', dropParams: true },
+  TINYTEXT: { baseType: 'TEXT', dropParams: true },
+  MEDIUMTEXT: { baseType: 'TEXT', dropParams: true },
+  LONGTEXT: { baseType: 'TEXT', dropParams: true },
+  CLOB: { baseType: 'TEXT', dropParams: true },
+  BINARY: { baseType: 'BYTEA', dropParams: true },
+  VARBINARY: { baseType: 'BYTEA', dropParams: true },
+  TINYBLOB: { baseType: 'BYTEA', dropParams: true },
+  MEDIUMBLOB: { baseType: 'BYTEA', dropParams: true },
+  LONGBLOB: { baseType: 'BYTEA', dropParams: true },
+  BLOB: { baseType: 'BYTEA', dropParams: true }
+};
+
+const MSSQL_TYPES: Record<string, TypeAlias> = {
+  VARCHAR2: { baseType: 'VARCHAR' },
+  NVARCHAR2: { baseType: 'NVARCHAR' },
+  NUMBER: { baseType: 'NUMERIC' },
+  MEDIUMINT: { baseType: 'INT' },
+  'INT UNSIGNED': { baseType: 'BIGINT' },
+  'BIGINT UNSIGNED': { baseType: 'BIGINT' },
+  BOOLEAN: { baseType: 'BIT', dropParams: true },
+  BOOL: { baseType: 'BIT', dropParams: true },
+  SMALLSERIAL: { baseType: 'SMALLINT', dropParams: true },
+  SERIAL: { baseType: 'INT', dropParams: true },
+  BIGSERIAL: { baseType: 'BIGINT', dropParams: true },
+  TINYTEXT: { baseType: 'VARCHAR(MAX)', dropParams: true },
+  TEXT: { baseType: 'VARCHAR(MAX)', dropParams: true },
+  MEDIUMTEXT: { baseType: 'VARCHAR(MAX)', dropParams: true },
+  LONGTEXT: { baseType: 'VARCHAR(MAX)', dropParams: true },
+  CLOB: { baseType: 'VARCHAR(MAX)', dropParams: true },
+  BINARY: { baseType: 'VARBINARY(MAX)', dropParams: true },
+  VARBINARY: { baseType: 'VARBINARY(MAX)', dropParams: true },
+  TINYBLOB: { baseType: 'VARBINARY(MAX)', dropParams: true },
+  BLOB: { baseType: 'VARBINARY(MAX)', dropParams: true },
+  MEDIUMBLOB: { baseType: 'VARBINARY(MAX)', dropParams: true },
+  LONGBLOB: { baseType: 'VARBINARY(MAX)', dropParams: true },
+  BYTEA: { baseType: 'VARBINARY(MAX)', dropParams: true },
+  'DOUBLE PRECISION': { baseType: 'FLOAT' }
+};
+
+const MYSQL_TYPES: Record<string, TypeAlias> = {
+  VARCHAR2: { baseType: 'VARCHAR' },
+  NVARCHAR2: { baseType: 'VARCHAR' },
+  NUMBER: { baseType: 'DECIMAL' },
+  BOOLEAN: { baseType: 'TINYINT', length: 1 },
+  BOOL: { baseType: 'TINYINT', length: 1 },
+  SMALLSERIAL: { baseType: 'SMALLINT', dropParams: true },
+  SERIAL: { baseType: 'INT', dropParams: true },
+  BIGSERIAL: { baseType: 'BIGINT', dropParams: true },
+  UUID: { baseType: 'CHAR', length: 36 },
+  CLOB: { baseType: 'LONGTEXT', dropParams: true },
+  BYTEA: { baseType: 'BLOB', dropParams: true },
+  'DOUBLE PRECISION': { baseType: 'DOUBLE' }
+};
+
+const SQLITE_TYPES: Record<string, TypeAlias> = {
+  VARCHAR2: { baseType: 'VARCHAR' },
+  NVARCHAR2: { baseType: 'VARCHAR' },
+  NUMBER: { baseType: 'NUMERIC' },
+  BOOLEAN: { baseType: 'INTEGER', dropParams: true },
+  BOOL: { baseType: 'INTEGER', dropParams: true },
+  SMALLSERIAL: { baseType: 'INTEGER', dropParams: true },
+  SERIAL: { baseType: 'INTEGER', dropParams: true },
+  BIGSERIAL: { baseType: 'INTEGER', dropParams: true }
+};
+
+const CLICKHOUSE_TYPES: Record<string, TypeAlias> = {
+  VARCHAR: { baseType: 'String', dropParams: true },
+  'CHARACTER VARYING': { baseType: 'String', dropParams: true },
+  CHAR: { baseType: 'String', dropParams: true },
+  NVARCHAR: { baseType: 'String', dropParams: true },
+  TEXT: { baseType: 'String', dropParams: true },
+  LONGTEXT: { baseType: 'String', dropParams: true },
+  MEDIUMTEXT: { baseType: 'String', dropParams: true },
+  TINYTEXT: { baseType: 'String', dropParams: true },
+  STRING: { baseType: 'String', dropParams: true },
+  CLOB: { baseType: 'String', dropParams: true },
+  TINYINT: { baseType: 'Int8', dropParams: true },
+  SMALLINT: { baseType: 'Int16', dropParams: true },
+  MEDIUMINT: { baseType: 'Int32', dropParams: true },
+  INT: { baseType: 'Int32', dropParams: true },
+  INTEGER: { baseType: 'Int32', dropParams: true },
+  BIGINT: { baseType: 'Int64', dropParams: true },
+  SMALLSERIAL: { baseType: 'Int16', dropParams: true },
+  SERIAL: { baseType: 'Int32', dropParams: true },
+  BIGSERIAL: { baseType: 'Int64', dropParams: true },
+  BOOLEAN: { baseType: 'Bool', dropParams: true },
+  BOOL: { baseType: 'Bool', dropParams: true },
+  DATETIME: { baseType: 'DateTime', dropParams: true },
+  TIMESTAMP: { baseType: 'DateTime', dropParams: true },
+  NUMBER: { baseType: 'Decimal' },
+  NUMERIC: { baseType: 'Decimal' },
+  DECIMAL: { baseType: 'Decimal' },
+  REAL: { baseType: 'Float32', dropParams: true },
+  FLOAT: { baseType: 'Float64', dropParams: true },
+  DOUBLE: { baseType: 'Float64', dropParams: true },
+  'DOUBLE PRECISION': { baseType: 'Float64', dropParams: true },
+  BINARY: { baseType: 'String', dropParams: true },
+  VARBINARY: { baseType: 'String', dropParams: true },
+  BLOB: { baseType: 'String', dropParams: true },
+  BYTEA: { baseType: 'String', dropParams: true }
+};
+
+const SAP_TYPES: Record<string, TypeAlias> = {
+  VARCHAR2: { baseType: 'VARCHAR' },
+  NVARCHAR2: { baseType: 'NVARCHAR' },
+  NUMBER: { baseType: 'DECIMAL' },
+  MEDIUMINT: { baseType: 'INTEGER' },
+  'INT UNSIGNED': { baseType: 'BIGINT' },
+  BOOLEAN: { baseType: 'BOOLEAN', dropParams: true },
+  BOOL: { baseType: 'BOOLEAN', dropParams: true },
+  SMALLSERIAL: { baseType: 'SMALLINT', dropParams: true },
+  SERIAL: { baseType: 'INTEGER', dropParams: true },
+  BIGSERIAL: { baseType: 'BIGINT', dropParams: true },
+  DATETIME: { baseType: 'TIMESTAMP', dropParams: true },
+  TINYTEXT: { baseType: 'CLOB', dropParams: true },
+  TEXT: { baseType: 'CLOB', dropParams: true },
+  MEDIUMTEXT: { baseType: 'CLOB', dropParams: true },
+  LONGTEXT: { baseType: 'CLOB', dropParams: true },
+  BINARY: { baseType: 'BLOB', dropParams: true },
+  VARBINARY: { baseType: 'BLOB', dropParams: true },
+  BYTEA: { baseType: 'BLOB', dropParams: true }
+};
+
+const TYPE_ALIASES: Record<DialectKind, Record<string, TypeAlias>> = {
+  mysql: MYSQL_TYPES,
+  postgres: PG_TYPES,
+  cockroachdb: PG_TYPES,
+  sqlite: SQLITE_TYPES,
+  oracle: ORACLE_TYPES,
+  mssql: MSSQL_TYPES,
+  mongodb: {},
+  sap: SAP_TYPES,
+  clickhouse: CLICKHOUSE_TYPES
+};
+
+function mapTypeToDialect(col: CanonicalColumn, kind: DialectKind): MappedType {
+  // canonicalizeType 对含非数字参数的整串（ENUM('a','b')）原样保留；
+  // ClickHouse 例外：需要把 ARRAY(STRING) 规范成 Array(String)。
+  if (/[(']/.test(col.baseType)) {
+    return { baseType: kind === 'clickhouse' ? normalizeClickHouseType(col.baseType) : col.baseType };
+  }
+  const upper = kind === 'clickhouse' ? normalizeClickHouseType(col.baseType).toUpperCase() : col.baseType.toUpperCase();
+  const alias = TYPE_ALIASES[kind]?.[upper];
+  if (!alias) {
+    return {
+      baseType: kind === 'clickhouse' ? normalizeClickHouseType(col.baseType) : upper,
+      length: col.length,
+      precision: col.precision,
+      scale: col.scale
+    };
+  }
+  if (alias.dropParams) {
+    return {
+      baseType: alias.baseType,
+      length: alias.length,
+      precision: alias.precision,
+      scale: alias.scale
+    };
+  }
+  return {
+    baseType: alias.baseType,
+    length: col.length ?? alias.length,
+    precision: col.precision ?? alias.precision,
+    scale: col.scale ?? alias.scale
+  };
+}
+
+/**
+ * CanonicalColumn → 目标方言合法类型串。
+ * 先做跨方言类型翻译，再补「缺参即非法」的默认参数（type-defaults）。
  */
 export function renderType(col: CanonicalColumn, kind: DialectKind): string {
-  const baseType = kind === 'clickhouse' ? normalizeClickHouseType(col.baseType) : col.baseType;
-  // 含 '(' 或引号 → canonicalizeType 判定为自定义全串（ENUM('a','b') 等），原样输出
-  if (/[(']/.test(baseType)) return baseType;
+  const mapped = mapTypeToDialect(col, kind);
+  const baseType = mapped.baseType;
+  if (/[(']/.test(baseType)) return baseType; // VARCHAR(MAX) / Array(String) 等整串
 
-  let length = col.length;
-  let precision = col.precision;
-  let scale = col.scale;
+  let length = mapped.length;
+  let precision = mapped.precision;
+  let scale = mapped.scale;
 
   // 三项都没指定时才套默认；已填任意一项即尊重用户显式输入
   if (length === undefined && precision === undefined && scale === undefined) {
@@ -124,24 +357,67 @@ export function renderType(col: CanonicalColumn, kind: DialectKind): string {
   return baseType;
 }
 
-/** literal 是否按数字/布尔裸输出（不加引号） */
 function isBareLiteral(text: string): boolean {
-  if (/^-?\d+(\.\d+)?$/.test(text)) return true;
-  const up = text.toUpperCase();
-  return up === 'TRUE' || up === 'FALSE';
+  return /^-?\d+(\.\d+)?$/.test(text);
 }
 
-/** 默认值的 DEFAULT 子句片段（不带 DEFAULT 关键字）；null 表示无默认值 */
-export function renderDefault(col: CanonicalColumn): string | null {
+const CURRENT_TIME_LITERALS = /^(CURRENT_TIMESTAMP(?:\(\d*\))?|CURRENT_DATE|NOW\(\)|GETDATE\(\)|SYSDATE(?:\(\))?|LOCALTIMESTAMP|TODAY\(\))$/i;
+
+/** 把源方言的「当前时间」函数/PostgreSQL ::cast 翻译成目标方言可接受的默认值表达式 */
+function mapDefaultExpression(kind: DialectKind, text: string, baseType: string): string {
+  const raw = String(text).trim();
+  // 'x'::character varying 在 PG 合法，跨库时剥离类型标注，只保留字面量
+  const cast = /^('(?:[^']|'')*')::[A-Za-z][\w\s(),.\[\]]*$/.exec(raw);
+  if (cast && kind !== 'postgres' && kind !== 'cockroachdb') return (cast[1] ?? '').replace(/''/g, "'");
+  if (!CURRENT_TIME_LITERALS.test(raw)) return raw;
+
+  switch (kind) {
+    case 'oracle':
+      // Oracle DATE 含到秒；TIMESTAMP 保留 CURRENT_TIMESTAMP（不带时区）
+      return /^DATE$/i.test(baseType) ? 'SYSDATE' : 'CURRENT_TIMESTAMP';
+    case 'mssql':
+      return 'GETDATE()';
+    case 'clickhouse':
+      return 'now()';
+    case 'mysql':
+    case 'postgres':
+    case 'cockroachdb':
+    case 'sqlite':
+    case 'sap':
+      return 'CURRENT_TIMESTAMP';
+    default:
+      return raw;
+  }
+}
+
+/**
+ * 默认值的 DEFAULT 子句片段（不带 DEFAULT 关键字）；null 表示无默认值。
+ * kind 必填：布尔/空串/当前时间函数在不同方言下写法不同。
+ */
+export function renderDefault(col: CanonicalColumn, kind: DialectKind): string | null {
+  // NOT NULL 列上 DEFAULT NULL 无意义且部分方言直接拒绝
+  if (col.defaultKind === 'null' && !col.nullable) return null;
+
   switch (col.defaultKind) {
     case 'none':
       return null;
     case 'null':
       return 'NULL';
     case 'expression':
-      return col.defaultText;
-    case 'literal':
-      return isBareLiteral(col.defaultText) ? col.defaultText : `'${esc(col.defaultText)}'`;
+      return mapDefaultExpression(kind, col.defaultText, mapTypeToDialect(col, kind).baseType);
+    case 'literal': {
+      const text = col.defaultText;
+      // Oracle 把空串视为 NULL；NOT NULL 列上 DEFAULT '' 必然失败，宁可省略默认值
+      if (kind === 'oracle' && text === '') return null;
+      const up = text.toUpperCase();
+      if (up === 'TRUE' || up === 'FALSE') {
+        // MySQL/PG 接受 TRUE/FALSE；Oracle/MSSQL/SQLite/ClickHouse/HANA 用 1/0
+        return kind === 'mysql' || kind === 'postgres' || kind === 'cockroachdb'
+          ? up
+          : up === 'TRUE' ? '1' : '0';
+      }
+      return isBareLiteral(text) ? text : `'${esc(text)}'`;
+    }
     default:
       return null;
   }
@@ -228,6 +504,8 @@ export function ddlCapabilities(kind: DialectKind): DdlCapability {
  */
 export interface AlterDdlOptions {
   mssqlPkConstraintName?: string;
+  /** mssql 列名 → 默认值约束真实名（DF__t__col__<hash>），删除默认值时必需 */
+  mssqlDefaultConstraintNames?: Record<string, string>;
   sapPkConstraintName?: string;
   /** oracle schema 前缀（建表同一语义），ALTER/COMMENT 需限定 SCHEMA.TABLE */
   oracleSchema?: string;
@@ -261,7 +539,7 @@ export function emitAlterDdl(
         return cs.added.map((col) => {
           let def = `${quote('sqlite', col.name)} ${renderType(col, 'sqlite')}`;
           if (!col.nullable) def += ' NOT NULL';
-          const dv = renderDefault(col);
+          const dv = renderDefault(col, 'sqlite');
           if (dv !== null) def += ` DEFAULT ${dv}`;
           return `ALTER TABLE ${quote('sqlite', desired.name)} ADD COLUMN ${def}`;
         });
@@ -270,7 +548,7 @@ export function emitAlterDdl(
     case 'oracle':
       return emitOracleAlter(cs, desired, opts?.oracleSchema);
     case 'mssql':
-      return emitMssqlAlter(cs, desired, opts?.mssqlPkConstraintName);
+      return emitMssqlAlter(cs, desired, opts?.mssqlPkConstraintName, opts?.mssqlDefaultConstraintNames);
     case 'sap':
       return emitSapAlter(cs, desired, opts?.sapPkConstraintName);
     case 'clickhouse':
@@ -306,6 +584,8 @@ export interface EmitCreateOptions {
   oracleSchema?: string;
   /** clickhouse 表引擎（默认 MergeTree） */
   engine?: string;
+  /** clickhouse 数据库前缀（syncTable 目标库限定） */
+  clickhouseDatabase?: string;
   /** 表名覆盖（SQLite rebuild 复用同一渲染，固定临时表名） */
   tableNameOverride?: string;
 }
@@ -338,7 +618,7 @@ export function emitCreateDdl(
     case 'mssql':
       return emitMssqlCreate(table, name, ine, opts.mssqlDatabase);
     case 'clickhouse':
-      return [emitClickhouseCreate(table, name, ine, opts.engine ?? 'MergeTree')];
+      return [emitClickhouseCreate(table, name, ine, opts.engine ?? 'MergeTree', opts.clickhouseDatabase)];
     case 'sap':
       return [emitSapCreate(table, name)];
     default:
@@ -364,7 +644,7 @@ function pgColumnDef(kind: DialectKind, col: CanonicalColumn): string {
   const q = (n: string) => quote(kind, n);
   let def = `${q(col.name)} ${renderType(col, kind)}`;
   if (!col.nullable) def += ' NOT NULL';
-  const dv = renderDefault(col);
+  const dv = renderDefault(col, kind);
   if (dv !== null) def += ` DEFAULT ${dv}`;
   if (col.effectiveAutoIncrement && !/SERIAL/i.test(renderType(col, kind))) {
     def += ' GENERATED ALWAYS AS IDENTITY';
@@ -396,7 +676,7 @@ function emitSqliteCreate(name: string, ine: string, table: CanonicalTable): str
     const type = isRowidPk ? 'INTEGER' : renderType(col, 'sqlite');
     let def = `${q(col.name)} ${type}`;
     if (!col.nullable) def += ' NOT NULL';
-    const dv = renderDefault(col);
+    const dv = renderDefault(col, 'sqlite');
     if (dv !== null) def += ` DEFAULT ${dv}`;
     if (singlePk === col.name) {
       def += col.effectiveAutoIncrement ? ' PRIMARY KEY AUTOINCREMENT' : ' PRIMARY KEY';
@@ -419,7 +699,8 @@ function emitOracleCreate(table: CanonicalTable, name: string, ine: string, sche
   const tq = (n: string) => oracleTableRef(n, schema);
   const defs = table.columns.map((col) => oracleColumnDef(col));
   if (table.primaryKey.length > 0) {
-    defs.push(`PRIMARY KEY (${table.primaryKey.map(q).join(', ')})`);
+    // 与 emitOracleAlter 的 DROP/ADD CONSTRAINT 使用同名约束，避免后续改主键时报 ORA-02443
+    defs.push(`CONSTRAINT ${q(`${name}_pkey`)} PRIMARY KEY (${table.primaryKey.map(q).join(', ')})`);
   }
   const out = [`CREATE TABLE${ine} ${tq(name)} (\n  ${defs.join(',\n  ')}\n)`];
   if (table.comment) out.push(`COMMENT ON TABLE ${tq(name)} IS '${esc(table.comment)}'`);
@@ -440,7 +721,7 @@ function emitMssqlCreate(
   const defs = table.columns.map((col) => {
     let def = `${q(col.name)} ${renderType(col, 'mssql')}`;
     if (!col.nullable) def += ' NOT NULL';
-    const dv = renderDefault(col);
+    const dv = renderDefault(col, 'mssql');
     if (dv !== null) def += ` DEFAULT ${dv}`;
     if (col.effectiveAutoIncrement) def += ' IDENTITY(1,1)';
     return def;
@@ -473,22 +754,24 @@ function emitClickhouseCreate(
   table: CanonicalTable,
   name: string,
   ine: string,
-  engine: string
+  engine: string,
+  database?: string
 ): string {
   const q = (n: string) => quote('clickhouse', n);
+  const tableRef = database ? `${q(database)}.${q(name)}` : q(name);
   const defs = table.columns.map((col) => {
     // ClickHouse 的可空性由 Nullable(...) 表达，裸类型即不可空；
     // 不能同时写 NOT NULL（与 Nullable 冲突且是 no-op）。已是 Nullable(...) 的不重复包装。
     const base = renderType(col, 'clickhouse');
     const type = col.nullable && !/^Nullable\(/i.test(base) ? `Nullable(${base})` : base;
     let def = `${q(col.name)} ${type}`;
-    const dv = renderDefault(col);
+    const dv = renderDefault(col, 'clickhouse');
     if (dv !== null) def += ` DEFAULT ${dv}`;
     if (col.comment) def += ` COMMENT '${esc(col.comment)}'`;
     return def;
   });
   // ClickHouse 的主键语义必须落在 ENGINE 之后的 ORDER BY（主键默认即排序键）
-  let sql = `CREATE TABLE${ine} ${q(name)} (\n  ${defs.join(',\n  ')}\n) ENGINE = ${engine}`;
+  let sql = `CREATE TABLE${ine} ${tableRef} (\n  ${defs.join(',\n  ')}\n) ENGINE = ${engine}`;
   sql += table.primaryKey.length > 0
     ? ` ORDER BY (${table.primaryKey.map(q).join(', ')})`
     : ' ORDER BY tuple()';
@@ -502,7 +785,7 @@ function emitSapCreate(table: CanonicalTable, name: string): string {
   const defs = table.columns.map((col) => {
     let def = `${q(col.name)} ${renderType(col, 'sap')}`;
     if (!col.nullable) def += ' NOT NULL';
-    const dv = renderDefault(col);
+    const dv = renderDefault(col, 'sap');
     if (dv !== null) def += ` DEFAULT ${dv}`;
     if (col.effectiveAutoIncrement) def += ' GENERATED BY DEFAULT AS IDENTITY';
     if (col.comment) def += ` COMMENT '${esc(col.comment)}'`;
@@ -541,7 +824,7 @@ function emitSapAlter(
 
   const columnDef = (col: CanonicalColumn, includeAutoIncrement: boolean): string => {
     let def = `${q(col.name)} ${renderType(col, 'sap')}`;
-    const dv = renderDefault(col);
+    const dv = renderDefault(col, 'sap');
     if (!col.nullable) def += ' NOT NULL';
     if (dv !== null) def += ` DEFAULT ${dv}`;
     if (includeAutoIncrement && col.effectiveAutoIncrement) {
@@ -605,7 +888,7 @@ function emitSapAlter(
 function mysqlColumnDef(kind: DialectKind, col: CanonicalColumn): string {
   let def = `${quote(kind, col.name)} ${renderType(col, kind)}`;
   if (!col.nullable) def += ' NOT NULL';
-  const dv = renderDefault(col);
+  const dv = renderDefault(col, kind);
   if (dv !== null) def += ` DEFAULT ${dv}`;
   if (col.effectiveAutoIncrement) def += ' AUTO_INCREMENT';
   if (col.comment) def += ` COMMENT '${esc(col.comment)}'`;
@@ -786,7 +1069,7 @@ function pushPgColumnAlters(
     );
   }
   if (fields.includes('default')) {
-    const dv = renderDefault(col);
+    const dv = renderDefault(col, kind);
     out.push(
       dv === null
         ? `ALTER TABLE ${q(table)} ALTER COLUMN ${q(col.name)} DROP DEFAULT`
@@ -834,7 +1117,7 @@ function emitSqliteRebuild(
     if (oldName) return { target: col.name, expr: q(oldName) };
     const originalCol = original.columns.find((c) => c.name === col.name);
     if (originalCol) return { target: col.name, expr: q(col.name) };
-    const dv = renderDefault(col);
+    const dv = renderDefault(col, 'sqlite');
     return { target: col.name, expr: dv ?? 'NULL' };
   });
 
@@ -908,21 +1191,18 @@ function emitOracleAlter(cs: TableChangeSet, desired: CanonicalTable, schema?: s
 }
 
 function oracleColumnDef(col: CanonicalColumn): string {
-  let def = `${quote('oracle', col.name)} ${renderType(col, 'oracle')}`;
-  const dv = renderDefault(col);
-  // Oracle 语法要求 GENERATED ... AS IDENTITY 出现在 NOT NULL 之前；
-  // 且 Oracle 会把 INT/INTEGER 当作 NUMBER 的同义词，自增列类型渲染为 INT，
-  // 故识别范围需覆盖整数类型，而非仅 NUMBER。
-  // 用 ^ + \b 锚定类型名开头：避免 "INTERVAL DAY TO SECOND" 被 `INT` 误匹配（E 项修复）。
+  const type = renderType(col, 'oracle');
+  let def = `${quote('oracle', col.name)} ${type}`;
+  const dv = renderDefault(col, 'oracle');
+  // Oracle 列定义顺序：DEFAULT → GENERATED ... AS IDENTITY → NOT NULL。
+  // 旧实现把 DEFAULT 放在 NOT NULL 后，直接报 ORA-03076。
+  if (dv !== null) def += ` DEFAULT ${dv}`;
   const isNumeric =
-    /^(?:NUMBER|NUMERIC|DECIMAL|DEC|FLOAT|DOUBLE PRECISION|DOUBLE|REAL|INTEGER|INT|SMALLINT|BIGINT|BINARY_FLOAT|BINARY_DOUBLE)\b/i.test(
-      renderType(col, 'oracle')
-    );
+    /^(?:NUMBER|NUMERIC|DECIMAL|DEC|FLOAT|DOUBLE PRECISION|DOUBLE|REAL|INTEGER|INT|SMALLINT|BIGINT|BINARY_FLOAT|BINARY_DOUBLE)\b/i.test(type);
   if (col.effectiveAutoIncrement && isNumeric) {
     def += ' GENERATED BY DEFAULT AS IDENTITY';
   }
   if (!col.nullable) def += ' NOT NULL';
-  if (dv !== null) def += ` DEFAULT ${dv}`;
   return def;
 }
 
@@ -946,7 +1226,7 @@ function emitClickHouseAlter(cs: TableChangeSet, desired: CanonicalTable): strin
     const base = renderType(col, 'clickhouse');
     const type = col.nullable && !/^Nullable\(/i.test(base) ? `Nullable(${base})` : base;
     let def = `${q(col.name)} ${type}`;
-    const dv = renderDefault(col);
+    const dv = renderDefault(col, 'clickhouse');
     if (dv !== null) def += ` DEFAULT ${dv}`;
     if (col.comment) def += ` COMMENT '${esc(col.comment)}'`;
     return def;
@@ -989,7 +1269,8 @@ function emitClickHouseAlter(cs: TableChangeSet, desired: CanonicalTable): strin
 function emitMssqlAlter(
   cs: TableChangeSet,
   desired: CanonicalTable,
-  pkConstraintName?: string
+  pkConstraintName?: string,
+  defaultConstraintNames?: Record<string, string>
 ): string[] {
   const q = (n: string) => quote('mssql', n);
   const out: string[] = [];
@@ -1012,7 +1293,7 @@ function emitMssqlAlter(
   for (const col of cs.added) {
     let def = `ALTER TABLE ${q(table)} ADD ${q(col.name)} ${renderType(col, 'mssql')}`;
     if (!col.nullable) def += ' NOT NULL';
-    const dv = renderDefault(col);
+    const dv = renderDefault(col, 'mssql');
     if (dv !== null) def += ` DEFAULT ${dv}`;
     out.push(def);
     if (col.effectiveAutoIncrement) {
@@ -1029,12 +1310,21 @@ function emitMssqlAlter(
       pushMssqlColumnAlter(out, table, m.after);
     }
     if (m.fields.includes('default')) {
-      const dv = renderDefault(m.after);
-      const cname = `DF_${table}_${m.after.name}`;
-      if (dv === null) {
-        out.push(`ALTER TABLE ${q(table)} DROP CONSTRAINT ${q(cname)}`);
-      } else {
+      const dv = renderDefault(m.after, 'mssql');
+      // SQL Server 的默认约束名是自动生成的（DF__<table>__<col>__<hash>），无法推断；
+      // 优先用回查到的真实名，拿不到时退回约定名（我们自己建的约束才用此名）。
+      // 有默认值要改/删但原始态无默认 → 不存在可删的约束，直接 ADD 即可。
+      const realName = defaultConstraintNames?.[m.name];
+      const cname = realName ?? `DF_${table}_${m.name}`;
+      const hasOld = m.before.defaultKind !== 'none' || !!realName;
+      if (dv !== null && !hasOld) {
         out.push(`ALTER TABLE ${q(table)} ADD CONSTRAINT ${q(cname)} DEFAULT ${dv} FOR ${q(m.after.name)}`);
+      } else if (realName) {
+        out.push(`ALTER TABLE ${q(table)} DROP CONSTRAINT ${q(realName)}`);
+        if (dv !== null) out.push(`ALTER TABLE ${q(table)} ADD CONSTRAINT ${q(cname)} DEFAULT ${dv} FOR ${q(m.after.name)}`);
+      } else if (hasOld) {
+        out.push(`ALTER TABLE ${q(table)} DROP CONSTRAINT ${q(cname)}`);
+        if (dv !== null) out.push(`ALTER TABLE ${q(table)} ADD CONSTRAINT ${q(cname)} DEFAULT ${dv} FOR ${q(m.after.name)}`);
       }
     }
     if (m.fields.includes('autoIncrement')) {

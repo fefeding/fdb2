@@ -77,6 +77,9 @@ export class SQLServerService extends BaseDatabaseService {
    */
   async getColumns(dataSource: DataSource, database: string, table: string): Promise<ColumnEntity[]> {
     // 使用兼容的SQL查询，避免使用可能不兼容的函数
+    // 默认值取 sys.default_constraints.definition（形如 ('abc') / (getdate())），
+    // 旧实现只判 default_object_id 是否非零并回填字面量 'DEFAULT'，导致导出成 DEFAULT 'DEFAULT'、
+    // 改表误判默认值变化而去 DROP CONSTRAINT。剥括号由 classifyDefault 统一处理。
     const result = await dataSource.query(`
       SELECT 
         c.name,
@@ -85,10 +88,11 @@ export class SQLServerService extends BaseDatabaseService {
         c.precision,
         c.scale,
         c.is_nullable as nullable,
-        c.default_object_id,
+        dc.definition as default_definition,
         COLUMNPROPERTY(c.object_id, c.name, 'IsIdentity') as isIdentity
       FROM ${this.quoteIdentifier(database)}.sys.columns c
       INNER JOIN ${this.quoteIdentifier(database)}.sys.types t ON c.user_type_id = t.user_type_id
+      LEFT JOIN ${this.quoteIdentifier(database)}.sys.default_constraints dc ON dc.object_id = c.default_object_id
       WHERE c.object_id = OBJECT_ID(@0)
       ORDER BY c.column_id
     `, [`${database}.dbo.${table}`]);
@@ -100,7 +104,7 @@ export class SQLServerService extends BaseDatabaseService {
       name: row.name,
       type: row.type,
       nullable: row.nullable,
-      defaultValue: row.default_object_id ? 'DEFAULT' : null,
+      defaultValue: row.default_definition ?? null,
       isPrimary: primaryKeys.includes(row.name),
       isAutoIncrement: row.isIdentity === 1,
       length: row.length,
@@ -217,6 +221,26 @@ export class SQLServerService extends BaseDatabaseService {
         AND k.parent_object_id = OBJECT_ID(@0)
     `, [`${database}.dbo.${table}`]);
     return result?.[0]?.name ?? null;
+  }
+
+  /**
+   * 获取表上各列默认值约束的真实名称（如 DF__t_test__col__3A4CA8FD）→ 列名映射。
+   *
+   * 与 getPrimaryKeyConstraintName 同理：SQL Server 自动生成的约束名带哈希后缀无法推断，
+   * 删除/修改默认值前必须回查 sys.default_constraints，否则 DROP CONSTRAINT 必然失败。
+   */
+  async getDefaultConstraintNames(dataSource: DataSource, database: string, table: string): Promise<Record<string, string>> {
+    const result = await dataSource.query(`
+      SELECT c.name AS column_name, dc.name AS constraint_name
+      FROM ${this.quoteIdentifier(database)}.sys.default_constraints dc
+      INNER JOIN ${this.quoteIdentifier(database)}.sys.columns c ON dc.parent_object_id = c.object_id AND dc.parent_column_id = c.column_id
+      WHERE dc.parent_object_id = OBJECT_ID(@0)
+    `, [`${database}.dbo.${table}`]);
+    const map: Record<string, string> = {};
+    for (const row of result ?? []) {
+      if (row?.column_name && row?.constraint_name) map[row.column_name] = row.constraint_name;
+    }
+    return map;
   }
 
   /**
@@ -392,34 +416,12 @@ export class SQLServerService extends BaseDatabaseService {
 
       // 生成CREATE TABLE语句
       schemaSql += `-- 表结构: ${table.name}\n`;
-      schemaSql += `CREATE TABLE IF NOT EXISTS ${this.quoteIdentifier(table.name)} (\n`;
-
-      // 添加列定义
-      const columnDefinitions = columns.map(column => {
-        let definition = `  ${this.quoteIdentifier(column.name)} ${column.type}`;
-        if (!column.nullable) definition += ' NOT NULL';
-        if (column.defaultValue !== undefined && column.defaultValue !== null) {
-          // 特殊关键字处理
-          const upperDefault = column.defaultValue.toString().toUpperCase();
-          if (upperDefault === 'CURRENT_TIMESTAMP' || upperDefault === 'NOW()' || upperDefault === 'CURRENT_DATE') {
-            definition += ` DEFAULT ${upperDefault}`;
-          } else {
-            definition += ` DEFAULT ${column.defaultValue === null ? 'NULL' : `'${column.defaultValue}'`}`;
-          }
-        }
-        if (column.isAutoIncrement) definition += ' IDENTITY(1,1)';
-        return definition;
-      });
-
-      // 添加主键
-      const primaryKeyColumns = columns.filter(column => column.isPrimary);
-      if (primaryKeyColumns.length > 0) {
-        const primaryKeyNames = primaryKeyColumns.map(column => this.quoteIdentifier(column.name)).join(', ');
-        columnDefinitions.push(`  PRIMARY KEY (${primaryKeyNames})`);
+      // 与建表/改表/同步共用同一 DDL 出口：getColumns 读回的是 DEFAULT 约束定义（如 (getdate())），
+      // 由 renderDefault 按方言渲染，不再被当字符串字面量加引号。
+      for (const stmt of emitCreateDdl('mssql', canonicalizeTableEntity({ name: table.name, columns }), { ifNotExists: true })) {
+        schemaSql += stmt + ';\n';
       }
-
-      schemaSql += columnDefinitions.join(',\n');
-      schemaSql += '\n);\n\n';
+      schemaSql += '\n';
 
       // 添加索引
       for (const index of indexes) {

@@ -404,27 +404,12 @@ export class SAPHANADatabaseService extends BaseDatabaseService {
       const foreignKeys = await this.getForeignKeys(dataSource, databaseName, table.name);
 
       schemaSql += `-- 表结构: ${table.name}\n`;
-      schemaSql += `CREATE COLUMN TABLE ${this.quoteIdentifier(table.name)} (\n`;
-      
-      const columnDefinitions = columns.map(column => {
-        let definition = `  ${this.quoteIdentifier(column.name)} ${column.type}`;
-        if (!column.nullable)
-          definition += ' NOT NULL';
-        if (column.defaultValue !== undefined) {
-          const upperDefault = column.defaultValue.toString().toUpperCase();
-          if (upperDefault === 'CURRENT_TIMESTAMP' || upperDefault === 'NOW()' || upperDefault === 'CURRENT_DATE') {
-            definition += ` DEFAULT ${upperDefault}`;
-          } else {
-            definition += ` DEFAULT ${column.defaultValue === null ? 'NULL' : `'${column.defaultValue}'`}`;
-          }
-        }
-        if (column.isPrimary)
-          definition += ' PRIMARY KEY';
-        return definition;
-      });
-      
-      schemaSql += columnDefinitions.join(',\n');
-      schemaSql += '\n);\n\n';
+      // SAP 不支持 CREATE TABLE IF NOT EXISTS；与建表/改表/同步共用同一 DDL 出口：
+      // 主键为显式命名约束（旧实现每列各写一个 PRIMARY KEY 是语法错误）、默认值按方言渲染。
+      for (const stmt of emitCreateDdl('sap', canonicalizeTableEntity({ name: table.name, columns }))) {
+        schemaSql += stmt + ';\n';
+      }
+      schemaSql += '\n';
 
       for (const index of indexes) {
         if (index.type === 'PRIMARY' || index.name.toUpperCase() === 'PRIMARY')

@@ -165,10 +165,16 @@ export class ClickHouseConnection {
   static escapeLiteral(value: any): string {
     if (value === null || value === undefined) return 'NULL';
     if (typeof value === 'number') return String(value);
+    if (typeof value === 'bigint') return String(value);
     if (typeof value === 'boolean') return value ? 'true' : 'false';
     if (value instanceof Date) {
-      const s = value.toISOString().slice(0, 19).replace('T', ' ');
-      return `'${ClickHouseConnection.escapeString(s)}'`;
+      // 旧写法 toISOString().slice(0,19) 既把时间转成 UTC（跨库偏移 8 小时）又截掉毫秒/微秒。
+      // 用 Unix 秒（含小数）生成 DateTime64 字面量：表达绝对时刻，不依赖会话时区，保留 JS Date 的毫秒精度。
+      return `toDateTime64(${value.getTime() / 1000}, 3)`;
+    }
+    // 二进制按 X'..' 十六进制字面量写入 String 列；JSON.stringify(Buffer) 会得到 {"0":1} 这类垃圾值
+    if (Buffer.isBuffer(value)) {
+      return `X'${value.toString('hex')}'`;
     }
     if (typeof value === 'object') {
       return `'${ClickHouseConnection.escapeString(JSON.stringify(value))}'`;
@@ -177,6 +183,11 @@ export class ClickHouseConnection {
   }
 
   private static escapeString(s: string): string {
-    return s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    return s
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, "\\'")
+      .replace(/\n/g, '\\n')
+      .replace(/\r/g, '\\r')
+      .replace(/\0/g, '\\0');
   }
 }

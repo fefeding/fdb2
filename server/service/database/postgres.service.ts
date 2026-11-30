@@ -376,34 +376,12 @@ export class PostgreSQLService extends BaseDatabaseService {
 
       // 生成CREATE TABLE语句
       schemaSql += `-- 表结构: ${table.name}\n`;
-      schemaSql += `CREATE TABLE IF NOT EXISTS ${this.quoteIdentifier(table.name)} (\n`;
-
-      // 添加列定义
-      const columnDefinitions = columns.map(column => {
-        let definition = `  ${this.quoteIdentifier(column.name)} ${column.type}`;
-        if (!column.nullable) definition += ' NOT NULL';
-        if (column.defaultValue !== undefined) {
-          // 特殊关键字处理
-          const upperDefault = column.defaultValue.toString().toUpperCase();
-          if (upperDefault === 'CURRENT_TIMESTAMP' || upperDefault === 'NOW()' || upperDefault === 'CURRENT_DATE') {
-            definition += ` DEFAULT ${upperDefault}`;
-          } else {
-            definition += ` DEFAULT ${column.defaultValue === null ? 'NULL' : `'${column.defaultValue}'`}`;
-          }
-        }
-        if (column.isAutoIncrement) definition += ' SERIAL';
-        return definition;
-      });
-
-      // 添加主键
-      const primaryKeyColumns = columns.filter(column => column.isPrimary);
-      if (primaryKeyColumns.length > 0) {
-        const primaryKeyNames = primaryKeyColumns.map(column => this.quoteIdentifier(column.name)).join(', ');
-        columnDefinitions.push(`  PRIMARY KEY (${primaryKeyNames})`);
+      // 与建表/改表/同步共用同一 DDL 出口：自增走 GENERATED ALWAYS AS IDENTITY（不再是 int SERIAL）、
+      // nextval(...) 默认值不再被加引号、主键统一表级约束。
+      for (const stmt of emitCreateDdl('postgres', canonicalizeTableEntity({ name: table.name, columns }), { ifNotExists: true })) {
+        schemaSql += stmt + ';\n';
       }
-
-      schemaSql += columnDefinitions.join(',\n');
-      schemaSql += '\n);\n\n';
+      schemaSql += '\n';
 
       // 添加索引
       for (const index of indexes) {
@@ -757,32 +735,34 @@ export class PostgreSQLService extends BaseDatabaseService {
   /**
    * 批量插入数据
    */
-  async bulkInsert(dataSource: DataSource, databaseName: string, tableName: string, data: any[]): Promise<void> {
+  async bulkInsert(dataSource: DataSource, databaseName: string, tableName: string, data: any[], overrideExisting: boolean = false, primaryKey: string[] = []): Promise<void> {
     if (data.length === 0) return;
 
     const columns = Object.keys(data[0]);
-    const placeholders = data.map((_, index) => 
+    const placeholders = data.map((_, index) =>
       `(${columns.map((_, colIndex) => `$${index * columns.length + colIndex + 1}`).join(', ')})`
     ).join(', ');
 
-    const values = data.flatMap(row => 
+    const values = data.flatMap(row =>
       columns.map(column => row[column])
     );
 
-    const sql = `INSERT INTO "${tableName}" (${columns.map(col => `"${col}"`).join(', ')}) VALUES ${placeholders}`;
-    
+    let sql = `INSERT INTO "${tableName}" (${columns.map(col => `"${col}"`).join(', ')}) VALUES ${placeholders}`;
+    sql += this.buildInsertConflict('postgres', columns, primaryKey, overrideExisting, values).tail;
+
     await dataSource.query(sql, values);
   }
 
   /**
    * 插入单条数据
    */
-  async insertData(dataSource: DataSource, databaseName: string, tableName: string, data: any): Promise<void> {
+  async insertData(dataSource: DataSource, databaseName: string, tableName: string, data: any, overrideExisting: boolean = false, primaryKey: string[] = []): Promise<void> {
     const columns = Object.keys(data);
-    const placeholders = columns.map((_, index) => `$${index + 1}`).join(', '); 
+    const placeholders = columns.map((_, index) => `$${index + 1}`).join(', ');
     const values = columns.map(column => data[column]);
 
-    const sql = `INSERT INTO "${tableName}" (${columns.map(col => `"${col}"`).join(', ')}) VALUES (${placeholders})`;
+    let sql = `INSERT INTO "${tableName}" (${columns.map(col => `"${col}"`).join(', ')}) VALUES (${placeholders})`;
+    sql += this.buildInsertConflict('postgres', columns, primaryKey, overrideExisting, values).tail;
 
     await dataSource.query(sql, values);
   }

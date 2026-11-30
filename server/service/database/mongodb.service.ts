@@ -263,6 +263,16 @@ export class MongoDBService extends BaseDatabaseService {
   }
 
   /**
+   * MongoDB 的稳定排序键：_id 天然唯一，作为分页锚点。
+   * 返回 JSON 字符串——getTableData 的 parseSort 会把它解析成 sort 对象。
+   */
+  getSyncOrderBy(columns: ColumnEntity[] = []): string {
+    const pks = columns.filter((c) => c.isPrimary && c.name).map((c) => c.name);
+    const names = pks.length ? pks : ['_id'];
+    return JSON.stringify(Object.fromEntries(names.map((n) => [n, 1])));
+  }
+
+  /**
    * 获取集合数据（文档模式）：原生 find + sort + skip + limit，不走 SQL。
    */
   async getTableData(

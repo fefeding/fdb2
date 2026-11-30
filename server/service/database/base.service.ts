@@ -2,6 +2,7 @@ import { DataSource } from 'typeorm';
 import * as fs from 'fs';
 import * as path from 'path';
 import { getDataPath } from '../../utils/data-dir';
+import type { DialectKind } from '../../core/dialect';
 import {
   DatabaseEntity,
   TableEntity,
@@ -98,6 +99,90 @@ export abstract class BaseDatabaseService {
       columns: table.columns,
       comment: table.comment
     };
+  }
+
+  /**
+   * 生成同步分页读取用的稳定排序表达式。
+   *
+   * OFFSET 分页若无 ORDER BY，数据库不保证返回顺序——跨页可能重复/漏行。
+   * 主键天然唯一且非空，是最稳定的排序键；无主键表退回全部普通列。
+   * 标识符必须经方言 quoteIdentifier（PG/Oracle 大小写敏感、保留字、MSSQL 方括号）。
+   * 大对象列不可排序，排除。
+   */
+  getSyncOrderBy(columns: ColumnEntity[] = []): string {
+    const sortable = columns.filter((c) => {
+      const t = String((c as any).type || '').toUpperCase();
+      return !/TEXT|CLOB|BLOB|JSON|XML|IMAGE|GEOMETRY|BYTEA|LONGBLOB|MEDIUMBLOB|BINARY|VARBINARY|ARRAY/.test(t);
+    });
+    const pks = sortable.filter((c) => c.isPrimary);
+    const names = (pks.length ? pks : sortable).map((c) => c.name).filter(Boolean);
+    return names.map((n) => `${this.quoteIdentifier(n)} ASC`).join(', ');
+  }
+
+  /**
+   * 方言是否支持在 INSERT 后追加「冲突处理」子句（跳过/覆盖重复键）。
+   *
+   * MySQL/PG/CRDB/SQLite 有标准的 ON DUPLICATE / ON CONFLICT 语法，可在共享层安全生成；
+   * MSSQL/Oracle/SAP/ClickHouse/MongoDB 需要 MERGE / 引擎特定写法，批量 INSERT 无法用
+   * 同一子句表达，统一返回 false——由调用方（syncTable）显式提示，避免 overrideExisting 静默失效。
+   */
+  supportsInsertConflict(kind: string): boolean {
+    return kind === 'mysql' || kind === 'postgres' || kind === 'cockroachdb' || kind === 'sqlite';
+  }
+
+  /**
+   * 生成追加到 `INSERT INTO ... VALUES (...)` 之后的冲突处理子句（含前导空格）。
+   *
+   * @param kind             目标方言
+   * @param columns          本次插入的列名（裸名，方法内按方言引用）
+   * @param primaryKey       目标表主键列名（裸名）
+   * @param overrideExisting true=覆盖（upsert），false=跳过重复键
+   * @param bindValues       占位符值数组；PG/CRDB 的 ON CONFLICT DO UPDATE 需要在 VALUES 之后追加参数
+   * @returns { tail, extraValues } —— tail 拼到 SQL 末尾，extraValues 追加到绑定参数
+   */
+  buildInsertConflict(
+    kind: string,
+    columns: string[],
+    primaryKey: string[],
+    overrideExisting: boolean,
+    bindValues: any[]
+  ): { tail: string; extraValues: any[] } {
+    const q = (n: string) => this.quoteIdentifier(n);
+    const pk = (primaryKey || []).filter(Boolean);
+    const k = kind as DialectKind;
+
+    if (k === 'mysql') {
+      // ON DUPLICATE KEY UPDATE 依赖表上的唯一键；无唯一键时退化为普通 INSERT（重复行照常插入）
+      // 用 col=VALUES(col) 覆盖；no-op 用第一列自赋值，绝不写 INSERT IGNORE——后者会吞掉
+      // 类型转换/非空约束等真实错误（M6），造成数据被静默改写。
+      const assigns = overrideExisting
+        ? columns.map((c) => `${q(c)} = VALUES(${q(c)})`).join(', ')
+        : columns.length ? `${q(columns[0]!)} = ${q(columns[0]!)}` : '';
+      return { tail: assigns ? ` ON DUPLICATE KEY UPDATE ${assigns}` : '', extraValues: [] };
+    }
+
+    if (k === 'postgres' || k === 'cockroachdb' || k === 'sqlite') {
+      if (!overrideExisting) {
+        // ON CONFLICT DO NOTHING 不带目标列：任何唯一键冲突都跳过，无需主键。
+        // 注意它只忽略重复键，不吞类型/非空错误。
+        return { tail: ' ON CONFLICT DO NOTHING', extraValues: [] };
+      }
+      // DO UPDATE 必须指定冲突目标（主键）；无主键时无法 upsert，退回普通 INSERT 并让调用方告警
+      if (!pk.length) return { tail: '', extraValues: [] };
+      const qPk = pk.map(q);
+      // 覆盖时用 EXCLUDED.<col> 引用拟插入值，参数无需重复绑定
+      const updates = columns
+        .filter((c) => !pk.includes(c))
+        .map((c) => `${q(c)} = EXCLUDED.${q(c)}`)
+        .join(', ');
+      // 全是被更新列都属于主键时，用第一列自赋值使语法合法（主键冲突时值相同）
+      const assigns = updates || `${qPk[0]!} = ${qPk[0]!}`;
+      return { tail: ` ON CONFLICT (${qPk.join(', ')}) DO UPDATE SET ${assigns}`, extraValues: [] };
+    }
+
+    // 其余方言不支持通用冲突子句
+    void bindValues;
+    return { tail: '', extraValues: [] };
   }
 
   /**
@@ -540,12 +625,18 @@ export abstract class BaseDatabaseService {
   /**
    * 批量插入数据 - 子类实现
    */
-  abstract bulkInsert(dataSource: DataSource, databaseName: string, tableName: string, data: any[]): Promise<void>;
+  abstract bulkInsert(
+    dataSource: DataSource, databaseName: string, tableName: string, data: any[],
+    overrideExisting?: boolean, primaryKey?: string[]
+  ): Promise<void>;
 
   /**
    * 插入单条数据 - 子类实现
    */
-  abstract insertData(dataSource: DataSource, databaseName: string, tableName: string, data: any): Promise<void>;
+  abstract insertData(
+    dataSource: DataSource, databaseName: string, tableName: string, data: any,
+    overrideExisting?: boolean, primaryKey?: string[]
+  ): Promise<void>;
 
   /**
    * 删除表 - 子类实现

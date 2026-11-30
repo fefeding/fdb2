@@ -352,27 +352,12 @@ export class CockroachDBService extends BaseDatabaseService {
       const foreignKeys = await this.getForeignKeys(dataSource, databaseName, table.name);
 
       schemaSql += `-- 表结构: ${table.name}\n`;
-      schemaSql += `CREATE TABLE IF NOT EXISTS ${this.quoteIdentifier(table.name)} (\n`;
-      
-      const columnDefinitions = columns.map(column => {
-        let definition = `  ${this.quoteIdentifier(column.name)} ${column.type}`;
-        if (!column.nullable)
-          definition += ' NOT NULL';
-        if (column.defaultValue !== undefined) {
-          const upperDefault = column.defaultValue.toString().toUpperCase();
-          if (upperDefault === 'CURRENT_TIMESTAMP' || upperDefault === 'NOW()' || upperDefault === 'CURRENT_DATE') {
-            definition += ` DEFAULT ${upperDefault}`;
-          } else {
-            definition += ` DEFAULT ${column.defaultValue === null ? 'NULL' : `'${column.defaultValue}'`}`;
-          }
-        }
-        if (column.isPrimary)
-          definition += ' PRIMARY KEY';
-        return definition;
-      });
-      
-      schemaSql += columnDefinitions.join(',\n');
-      schemaSql += '\n);\n\n';
+      // 与建表/改表/同步共用同一 DDL 出口：自增走 GENERATED ALWAYS AS IDENTITY、
+      // 复合主键为表级约束（旧实现每列各写一个 PRIMARY KEY 是语法错误）、默认值按方言渲染。
+      for (const stmt of emitCreateDdl('cockroachdb', canonicalizeTableEntity({ name: table.name, columns }), { ifNotExists: true })) {
+        schemaSql += stmt + ';\n';
+      }
+      schemaSql += '\n';
 
       for (const index of indexes) {
         if (index.type === 'PRIMARY' || index.name.toUpperCase() === 'PRIMARY')
@@ -659,33 +644,35 @@ export class CockroachDBService extends BaseDatabaseService {
   /**
    * 批量插入数据
    */
-  async bulkInsert(dataSource: DataSource, databaseName: string, tableName: string, data: any[]): Promise<void> {
+  async bulkInsert(dataSource: DataSource, databaseName: string, tableName: string, data: any[], overrideExisting: boolean = false, primaryKey: string[] = []): Promise<void> {
     if (data.length === 0) return;
 
     const columns = Object.keys(data[0]);
-    const placeholders = data.map((_, index) => 
+    const placeholders = data.map((_, index) =>
       `(${columns.map((_, colIndex) => `$${index * columns.length + colIndex + 1}`).join(', ')})`
     ).join(', ');
 
-    const values = data.flatMap(row => 
+    const values = data.flatMap(row =>
       columns.map(column => row[column])
     );
 
-    const sql = `INSERT INTO "${tableName}" (${columns.map(col => `"${col}"`).join(', ')}) VALUES ${placeholders}`;
-    
+    let sql = `INSERT INTO "${tableName}" (${columns.map(col => `"${col}"`).join(', ')}) VALUES ${placeholders}`;
+    sql += this.buildInsertConflict('cockroachdb', columns, primaryKey, overrideExisting, values).tail;
+
     await dataSource.query(sql, values);
   }
 
   /**
    * 插入单条数据
    */
-  async insertData(dataSource: DataSource, databaseName: string, tableName: string, data: any): Promise<void> {
+  async insertData(dataSource: DataSource, databaseName: string, tableName: string, data: any, overrideExisting: boolean = false, primaryKey: string[] = []): Promise<void> {
     const columns = Object.keys(data);
     const placeholders = columns.map((_, index) => `$${index + 1}`).join(', ');
     const values = columns.map(column => data[column]);
 
-    const sql = `INSERT INTO "${tableName}" (${columns.map(col => `"${col}"`).join(', ')}) VALUES (${placeholders})`;
-    
+    let sql = `INSERT INTO "${tableName}" (${columns.map(col => `"${col}"`).join(', ')}) VALUES (${placeholders})`;
+    sql += this.buildInsertConflict('cockroachdb', columns, primaryKey, overrideExisting, values).tail;
+
     await dataSource.query(sql, values);
   }
 

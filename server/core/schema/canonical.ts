@@ -72,6 +72,50 @@ function isExpressionText(s: string): boolean {
 }
 
 /**
+ * 剥掉「整体包裹」的外层括号与 SQL Server 的 N'...' 国家字符前缀。
+ * 驱动回读的默认值定义常带包装：sys.default_constraints.definition 形如 `('abc')`、`(getdate())`、
+ * `(N'abc')`、`((0))`；PG `pg_get_expr` 也可能给出 `(-1)`。不剥壳会被当成表达式原样回写，
+ * 导出/改表时产生 `DEFAULT '('abc')'` 一类垃圾。只剥"完全包裹"的括号，`(1)+(2)` 这类不动。
+ */
+export function unwrapDefaultDefinition(raw: unknown): string {
+  let s = String(raw ?? '').trim();
+  for (;;) {
+    const n = /^N'((?:[^']|'')*)'$/i.exec(s);
+    if (n) {
+      s = `'${(n[1] ?? '').replace(/''/g, "'")}'`;
+      continue;
+    }
+    if (!s.startsWith('(') || !s.endsWith(')')) break;
+    // 找到与首括号配对的闭合位置；只有它恰是末字符才算完全包裹
+    let depth = 0;
+    let close = -1;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === "'") {
+        // 跳过字符串字面量（含 '' 转义）
+        i++;
+        while (i < s.length) {
+          if (s[i] === "'" && s[i + 1] === "'") { i += 2; continue; }
+          if (s[i] === "'") break;
+          i++;
+        }
+        continue;
+      }
+      if (ch === '(') depth++;
+      else if (ch === ')') {
+        depth--;
+        if (depth === 0) { close = i; break; }
+      }
+    }
+    if (close !== s.length - 1) break;
+    const inner = s.slice(1, -1).trim();
+    if (inner === '') break;
+    s = inner;
+  }
+  return s;
+}
+
+/**
  * 默认值三态+表达式分类。
  * @param raw      原始值（实体侧：driver 原样，可能是 0/''/'NULL'/null；表单侧：文本）
  * @param hasDefault 表单侧显式标记；实体侧不传（undefined 表示未知，按 raw 推断）
@@ -88,7 +132,7 @@ export function classifyDefault(raw: unknown, hasDefault?: boolean): { kind: Def
       ? { kind: 'literal', text: normalizeNumericLiteral(String(raw)) }
       : { kind: 'expression', text: String(raw) };
   }
-  const s = String(raw).trim();
+  const s = unwrapDefaultDefinition(raw);
   if (s === '') return { kind: 'literal', text: '' }; // MySQL DEFAULT '' 与「无默认」必须可区分
   if (s.toUpperCase() === 'NULL') return { kind: 'null', text: '' };
   // 带引号前缀：'abc' / '' / '0'::character varying

@@ -11,6 +11,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { getDataPath } from '../../utils/data-dir';
 import { ClickHouseConnection } from './clickhouse-connection';
+import { canonicalizeTableEntity } from '../../core/schema/canonical';
+import { emitCreateDdl } from '../../core/schema/ddl-emitter';
 
 /**
  * ClickHouse数据库服务实现
@@ -737,44 +739,19 @@ export class ClickHouseService extends BaseDatabaseService {
    */
   async createTable(dataSource: DataSource, databaseName: string, table: any): Promise<void> {
     const { name, columns, comment } = table;
-    const qualified = `\`${this.escape(databaseName)}\`.\`${this.escape(name)}\``;
-
-    const primaryKeys: string[] = [];
-    const columnDefs: string[] = [];
-
-    (columns || []).forEach((column: any) => {
-      const type: string = column.type || 'String';
-      let columnDef = `  \`${this.escape(column.name)}\` ${type}`;
-      // 仅当列可空且类型本身不是 Nullable(...) 时才包装 Nullable，避免 NOT NULL 与 Nullable 冲突
-      const isAlreadyNullable = /nullable\s*\(/i.test(type);
-      if (column.nullable && !isAlreadyNullable) {
-        columnDef = `  \`${this.escape(column.name)}\` Nullable(${type})`;
-      }
-      if (column.defaultValue) {
-        const upperDefault = column.defaultValue.toString().toUpperCase();
-        if (['CURRENT_TIMESTAMP', 'NOW()', 'TODAY()'].includes(upperDefault)) {
-          columnDef += ` DEFAULT ${upperDefault}`;
-        } else {
-          columnDef += ` DEFAULT ${ClickHouseConnection.escapeLiteral(column.defaultValue)}`;
-        }
-      }
-      if (column.isPrimary) {
-        primaryKeys.push(`\`${this.escape(column.name)}\``);
-      }
-      if (column.comment) {
-        columnDef += ` COMMENT '${this.escape(column.comment)}'`;
-      }
-      columnDefs.push(columnDef);
+    const canonical = canonicalizeTableEntity({
+      name,
+      comment: comment ?? '',
+      columns: columns ?? []
     });
-
-    let sql = `CREATE TABLE IF NOT EXISTS ${qualified} (\n${columnDefs.join(',\n')}\n) ENGINE = MergeTree()`;
-    // ClickHouse 中 PRIMARY KEY/ORDER BY 必须位于 ENGINE 之后；主键默认等于 ORDER BY，这里只保留 ORDER BY
-    sql += primaryKeys.length > 0 ? ` ORDER BY (${primaryKeys.join(', ')})` : ' ORDER BY tuple()';
-    if (comment) {
-      sql += ` COMMENT '${this.escape(comment)}'`;
+    // 与前端建表/syncTable/跨库 diff 共用同一 DDL 出口，避免 ClickHouse 再各自拼类型与默认值
+    const statements = emitCreateDdl('clickhouse', canonical, {
+      ifNotExists: true,
+      clickhouseDatabase: databaseName,
+      engine: 'MergeTree'
+    });
+    for (const sql of statements) {
+      await (dataSource as any).query(sql);
     }
-    sql += ';';
-
-    await (dataSource as any).query(sql);
   }
 }

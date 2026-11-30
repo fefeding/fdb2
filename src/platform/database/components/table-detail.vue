@@ -1008,62 +1008,25 @@ async function exportTableData(format: 'csv' | 'json' | 'excel') {
 async function exportTableStructure() {
   closeExportDropdown();
   try {
-    // 构建CREATE TABLE语句
-    let createTableSQL = `CREATE TABLE ${props.table?.name} (
-`;
-    
-    const columns = [];
-    safeTableColumns.value.forEach((column: any, index: number) => {
-      let columnDef = `  ${column.name} ${column.type}`;
-      
-      if (!column.nullable) {
-        columnDef += ' NOT NULL';
-      }
-      
-      if (column.defaultValue !== undefined && column.defaultValue !== null) {
-        if (typeof column.defaultValue === 'string') {
-          columnDef += ` DEFAULT '${column.defaultValue.replace(/'/g, "''")}'`;
-        } else {
-          columnDef += ` DEFAULT ${column.defaultValue}`;
-        }
-      }
-      
-      if (column.isPrimary) {
-        columnDef += ' PRIMARY KEY';
-      }
-      
-      if (column.isAutoIncrement) {
-        columnDef += ' AUTO_INCREMENT';
-      }
-      
-      if (column.comment) {
-        columnDef += ` COMMENT '${column.comment.replace(/'/g, "''")}'`;
-      }
-      
-      columns.push(columnDef);
-    });
-    
-    createTableSQL += columns.join(',\n');
-    createTableSQL += '\n);\n';
-    
-    // 添加索引
-    if (props.tableStructure?.indexes) {
-      props.tableStructure.indexes.forEach((index: any) => {
-        if (!index.isPrimary) {
-          createTableSQL += `CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${index.name} ON ${props.table?.name} (${index.columns.join(', ')})\n`;
-        }
-      });
+    if (!props.connection?.id || !props.database || !props.table?.name) {
+      modal.warning(t('tableDetail.missingConnectionInfo'));
+      return;
     }
-    
-    // 添加外键
-    if (props.tableStructure?.foreignKeys) {
-      props.tableStructure.foreignKeys.forEach((fk: any) => {
-        createTableSQL += `ALTER TABLE ${props.table?.name} ADD CONSTRAINT ${fk.name} FOREIGN KEY (${fk.column}) REFERENCES ${fk.referencedTable} (${fk.referencedColumn})${fk.onDelete ? ` ON DELETE ${fk.onDelete}` : ''}${fk.onUpdate ? ` ON UPDATE ${fk.onUpdate}` : ''}\n`;
-      });
+    // 构建 CREATE TABLE 语句统一交给后端 emitCreateDdl（与整库导出、建表共用同一出口）：
+    // 前端自拼会把复合主键写成多个 PRIMARY KEY、函数默认值加引号、自增/注释语法按 MySQL 写死。
+    const res: any = await databaseService.exportTableSchema(
+      props.connection.id, props.database, props.table.name
+    );
+    if ((res?.ret !== undefined && res.ret !== 0) || res?.success === false) {
+      modal.error(res?.msg || t('tableDetail.exportStructFailed'));
+      return;
     }
-    
-    // 下载SQL文件
-    downloadSQLFile(createTableSQL, `${props.table?.name}_structure.sql`);
+    const sql = res?.schema ?? res?.data?.schema ?? (typeof res?.data === 'string' ? res.data : undefined);
+    if (typeof sql !== 'string' || !sql.trim()) {
+      modal.warning(t('tableDetail.exportStructFailed'));
+      return;
+    }
+    downloadSQLFile(sql.trim(), `${props.table.name}_structure.sql`);
   } catch (error) {
     console.error('导出表结构失败:', error);
     modal.error(t('tableDetail.exportStructFailed') + ': ' + (error as any).message);
