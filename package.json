@@ -1,6 +1,7 @@
 {
   "name": "fdb2",
   "version": "1.0.44",
+  "packageManager": "pnpm@10.15.0",
   "private": false,
   "type": "commonjs",
   "main": "electron/main.js",
@@ -128,11 +129,5 @@
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org/"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "better-sqlite3",
-      "electron"
-    ]
   }
 }
