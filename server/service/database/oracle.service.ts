@@ -69,11 +69,13 @@ export class OracleService extends BaseDatabaseService {
   /**
    * Oracle 分页导出的外层只投影真实列，不能把分页辅助列 RNUM 暴露到导出结果。
    */
-  private buildExportPageQuery(tableName: string, columnNames: string[], offset: number, batchSize: number): string {
+  private buildExportPageQuery(tableName: string, columnNames: string[], offset: number, batchSize: number, databaseName?: string): string {
     const projection = columnNames.length
       ? columnNames.map((column) => this.quoteIdentifier(column)).join(', ')
       : '*';
-    return `SELECT ${projection} FROM (SELECT a.*, ROWNUM rnum FROM (SELECT * FROM ${this.quoteIdentifier(tableName)}) a WHERE ROWNUM <= ${offset + batchSize}) WHERE rnum > ${offset}`;
+    // 与 getTableData 一致：必须限定 schema，否则按登录账号（SYSTEM）解析会报 ORA-00942
+    const qualifiedTable = this.qualifyTable(tableName, databaseName);
+    return `SELECT ${projection} FROM (SELECT a.*, ROWNUM rnum FROM (SELECT * FROM ${qualifiedTable}) a WHERE ROWNUM <= ${offset + batchSize}) WHERE rnum > ${offset}`;
   }
 
   /**
@@ -713,7 +715,7 @@ ALTER DATABASE OPEN;
       
       while (hasMoreData) {
         // 分批查询数据（Oracle 使用 ROWNUM 语法）
-        const query = this.buildExportPageQuery(tableName, columnNames, offset, batchSize);
+        const query = this.buildExportPageQuery(tableName, columnNames, offset, batchSize, databaseName);
         const data = await this.dbQuery(dataSource, query);
         
         if (data.length === 0) {
@@ -802,7 +804,7 @@ ALTER DATABASE OPEN;
       
       while (hasMoreData) {
         // 分批查询数据（Oracle 使用 ROWNUM 语法）
-        const query = this.buildExportPageQuery(tableName, columnNames, offset, batchSize);
+        const query = this.buildExportPageQuery(tableName, columnNames, offset, batchSize, databaseName);
         const data = await this.dbQuery(dataSource, query);
         
         if (data.length === 0) {
@@ -883,7 +885,7 @@ ALTER DATABASE OPEN;
       
       while (hasMoreData) {
         // 分批查询数据（Oracle 使用 ROWNUM 语法）
-        const query = this.buildExportPageQuery(tableName, columnNames, offset, batchSize);
+        const query = this.buildExportPageQuery(tableName, columnNames, offset, batchSize, databaseName);
         const data = await this.dbQuery(dataSource, query);
         
         if (data.length === 0) {
@@ -930,7 +932,7 @@ ALTER DATABASE OPEN;
     try {
       return await this.writeTableDataToExcel(dataSource, databaseName, tableName, options, async (offset, batchSize) => {
         const columnNames = (await this.getColumns(dataSource, databaseName, tableName)).map((column) => column.name);
-        const query = this.buildExportPageQuery(tableName, columnNames, offset, batchSize);
+        const query = this.buildExportPageQuery(tableName, columnNames, offset, batchSize, databaseName);
         const data = await this.dbQuery(dataSource, query);
         return data.map((row) => {
           const out: any = {};

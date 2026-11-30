@@ -22,6 +22,16 @@ describe('Oracle info queries (regression)', () => {
     expect(result).toEqual({ data: [{ id: 1, name: 'Alice' }], total: 7 });
   });
 
+  it('export page query qualifies table with schema (ORA-00942 regression)', () => {
+    const service = new OracleService();
+    const query = (service as any).buildExportPageQuery('T_AI_APPLICATION', ['ID', 'NAME'], 0, 100, 'APP_SCHEMA');
+    expect(query).toContain('FROM "APP_SCHEMA"."T_AI_APPLICATION"');
+    expect(query).not.toContain('FROM "T_AI_APPLICATION"');
+    // databaseName 为空时回退到登录账号的 USER 语义，而不是写死某个 schema
+    const noSchema = (service as any).buildExportPageQuery('T_AI_APPLICATION', ['ID'], 0, 100);
+    expect(noSchema).toContain('FROM "T_AI_APPLICATION"');
+  });
+
   it('getIndexes uses three positional binds for three placeholders', async () => {
     const service = new OracleService();
     let captured: { sql: string; params?: any[] } | undefined;
