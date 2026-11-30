@@ -8,13 +8,42 @@
 // 说明：
 //  - 后端 server/（TypeORM + 各数据库方言服务）直接被宿主打包复用，无需起 HTTP 服务。
 //  - 纯 JS 依赖（typeorm / mysql2 / pg / mongodb 等）一并打包进 dist/extension.js。
-//  - 原生模块（oracledb / better-sqlite3 / sqlite3 / @sap/hana-client）保持 external，
-//    运行时从本扩展的 node_modules 加载，并需针对 VSCode 宿主 Node ABI 编译。
+//  - 原生模块保持 external，运行时从本扩展的 node_modules 加载：
+//    oracledb 用 N-API 且随包附带各平台二进制，生产构建会复制进 VSIX；
+//    SQLite 在 VSCode 宿主走内置 node:sqlite，不需要原生绑定。
 const esbuild = require('esbuild');
+const fs = require('fs');
 const path = require('path');
 
 const watch = process.argv.includes('--watch');
 const production = process.argv.includes('--production');
+
+// 生产打包时，原生驱动是 external，必须物理放进扩展目录才能被 vsce 收录。
+// 仓库用 pnpm，根 node_modules/<pkg> 只是指向 .pnpm store 的软链，
+// 因此这里 realpath 后整目录复制，避免 VSIX 里只剩一条断裂的软链。
+// 只复制 Oracle：oracledb 用 N-API 且自带各平台预编译二进制，无额外运行时依赖。
+// 其它 optional 原生模块（sqlite3 / better-sqlite3 / @sap/hana-client）若整体复制，
+// vsce 的 npm list --production 会因它们的传递依赖缺失而拒绝打包；SQLite 已由
+// node:sqlite 兜底，不需要它们。
+const EXTERNAL_NATIVE_DRIVERS = ['oracledb'];
+
+function copyNativeDrivers() {
+  const projectRoot = path.resolve(__dirname, '..', '..');
+  for (const name of EXTERNAL_NATIVE_DRIVERS) {
+    const local = path.join(__dirname, 'node_modules', name);
+    const fromRoot = path.join(projectRoot, 'node_modules', name);
+    const source = fs.existsSync(local) ? local : fs.existsSync(fromRoot) ? fromRoot : undefined;
+    if (!source) continue;
+
+    const realSource = fs.realpathSync(source);
+    const target = path.join(__dirname, 'node_modules', name);
+    if (realSource === path.resolve(target)) continue;
+    fs.rmSync(target, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.cpSync(realSource, target, { recursive: true });
+    console.log(`[esbuild] packaged native driver: ${name} -> ${target}`);
+  }
+}
 
 async function build() {
   const base = {
@@ -55,6 +84,7 @@ async function build() {
 
   await ctx.rebuild();
   await ctx.dispose();
+  if (production) copyNativeDrivers();
   console.log('[esbuild] build complete.');
 }
 

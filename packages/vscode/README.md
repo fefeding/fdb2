@@ -34,11 +34,11 @@
 | SQL Server (MSSQL) | pure JS | works out of the box |
 | MongoDB (NoSQL / document store) | pure JS | works out of the box |
 | ClickHouse | HTTP, pure JS | default port `8123`, Basic auth |
-| SQLite (`.db` / `.sqlite`) | native | `better-sqlite3` / `sqlite3` |
-| Oracle | native | `oracledb` |
+| SQLite (`.db` / `.sqlite`) | built-in / native | Node's `node:sqlite` (fallback), `better-sqlite3` |
+| Oracle | N-API native | `oracledb` (bundled in the VSIX) |
 | SAP HANA | native | `@sap/hana-client` (experimental) |
 
-Oracle / SQLite / SAP HANA require native drivers compiled for VS Code's Node ABI — see *Native drivers* below.
+Oracle and SQLite work out of the box in the published extension; SAP HANA still needs its native driver — see *Native drivers* below.
 
 ---
 
@@ -182,11 +182,11 @@ Example:
 
 ## 🧩 Native drivers
 
-The host marks `oracledb`, `better-sqlite3`, `sqlite3`, and `@sap/hana-client` as **external** and loads them from this extension's `node_modules` at runtime.
+The host marks `oracledb`, `better-sqlite3`, `sqlite3`, and `@sap/hana-client` as **external** and loads them from this extension's `node_modules` at runtime. The production build copies `oracledb` (N-API, with prebuilt binaries for macOS / Linux / Windows) into the VSIX, so **Oracle needs no manual `npm install`**.
 
-**SQLite** prefers the native `better-sqlite3`, but if it cannot be loaded (e.g. its `.node` binding was compiled for a different `NODE_MODULE_VERSION` than the editor host uses), fdb2 automatically falls back to Node's built-in `node:sqlite` (Node >= 22.5) through a compatibility layer. No manual rebuild is needed on recent VS Code / CodeBuddy hosts.
+**SQLite** uses Node's built-in `node:sqlite` in the VS Code host (Node >= 22.5), avoiding the `NODE_MODULE_VERSION` mismatch of native bindings. Other hosts prefer native `better-sqlite3` and fall back to `node:sqlite` when it cannot be loaded.
 
-**Oracle / SAP HANA** still need their native modules compiled against the Node ABI of the editor host, if you use them:
+**SAP HANA** still needs `@sap/hana-client` compiled for the editor host's Node ABI. If you use it:
 
 ```bash
 cd packages/vscode
