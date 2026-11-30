@@ -48,7 +48,7 @@ export class ClickHouseService extends BaseDatabaseService {
   async getTables(dataSource: DataSource, database: string): Promise<TableEntity[]> {
     try {
       const result = await (dataSource as any).query(
-        `SELECT name, engine, total_rows
+        `SELECT name, engine, total_rows, comment
          FROM system.tables
          WHERE database = '${this.escape(database)}'
          ORDER BY name`
@@ -66,6 +66,18 @@ export class ClickHouseService extends BaseDatabaseService {
       } catch {
         /* 大小列在当前版本不存在，忽略即可 */
       }
+      // 字段数来自 system.columns 聚合（纯元数据）
+      const colCountMap: Record<string, number> = {};
+      try {
+        const cols = await (dataSource as any).query(
+          `SELECT table AS name, COUNT(*) AS cnt FROM system.columns WHERE database = '${this.escape(database)}' GROUP BY table`
+        );
+        (cols || []).forEach((r: any) => {
+          if (r.name != null && r.cnt != null) colCountMap[r.name] = Number(r.cnt);
+        });
+      } catch {
+        /* 元数据不可读时忽略 */
+      }
       return (result || []).map((row: any) => {
         const engine = (row.engine || '').toUpperCase();
         const isView = engine === 'VIEW' || engine === 'MATERIALIZEDVIEW' || engine === 'LIVEVIEW';
@@ -73,10 +85,11 @@ export class ClickHouseService extends BaseDatabaseService {
           name: row.name,
           type: isView ? 'view' : 'table',
           engine: row.engine,
-          comment: '',
+          comment: row.comment || '',
           rowCount: row.total_rows != null ? Number(row.total_rows) : undefined,
           dataSize: sizeMap[row.name] != null ? sizeMap[row.name] : undefined,
-          indexSize: undefined
+          indexSize: undefined,
+          columnCount: colCountMap[row.name] != null ? colCountMap[row.name] : undefined
         };
       });
     } catch (error) {

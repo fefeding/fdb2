@@ -40,27 +40,35 @@ export class SQLServerService extends BaseDatabaseService {
    * 获取SQL Server表列表
    */
   async getTables(dataSource: DataSource, database: string): Promise<TableEntity[]> {
+    // 行数来自 sys.partitions（元数据，不扫描）；大小按分配页估算；
+    // 字段数从 sys.columns 聚合；注释取扩展属性 MS_Description（SQL Server 的表注释标准存放位置）。
     const result = await dataSource.query(`
       SELECT 
         t.name,
         'BASE TABLE' as type,
         p.rows as row_count,
-        SUM(a.total_pages) * 8 * 1024 as dataSize
+        SUM(a.total_pages) * 8 * 1024 as dataSize,
+        (SELECT COUNT(*) FROM ${this.quoteIdentifier(database)}.sys.columns col WHERE col.object_id = t.object_id) as columnCount,
+        CAST((SELECT TOP 1 ep.value FROM ${this.quoteIdentifier(database)}.sys.extended_properties ep
+          WHERE ep.major_id = t.object_id AND ep.minor_id = 0 AND ep.name = 'MS_Description' AND ep.class = 1) AS nvarchar(4000)) as comment
       FROM ${this.quoteIdentifier(database)}.sys.tables t
       INNER JOIN ${this.quoteIdentifier(database)}.sys.partitions p ON t.object_id = p.object_id
       INNER JOIN ${this.quoteIdentifier(database)}.sys.allocation_units a ON p.partition_id = a.container_id
       WHERE t.is_ms_shipped = 0
         AND p.index_id IN (0, 1)
-      GROUP BY t.name, p.rows
+      GROUP BY t.name, p.rows, t.object_id
       ORDER BY t.name
     `);
 
     return result.map((row: any) => ({
       name: row.name,
       type: row.type,
-      rowCount: row.row_count || 0,
-      dataSize: row.dataSize || 0,
-      indexSize: 0 // SQL Server索引大小计算较复杂，这里简化处理
+      // mssql 驱动把 SUM(bigint) 返回为字符串，统一转数字
+      rowCount: row.row_count != null ? Number(row.row_count) : 0,
+      dataSize: row.dataSize != null ? Number(row.dataSize) : 0,
+      indexSize: 0, // SQL Server索引大小计算较复杂，这里简化处理
+      columnCount: row.columnCount != null ? Number(row.columnCount) : undefined,
+      comment: row.comment || ''
     }));
   }
 

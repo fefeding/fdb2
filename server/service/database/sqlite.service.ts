@@ -43,13 +43,33 @@ export class SQLiteService extends BaseDatabaseService {
       WHERE type = 'table' AND tbl_name NOT LIKE 'sqlite_%'
     `);
 
-    return result.map((row: any) => ({
-      name: row.name,
-      type: row.type,
-      rowCount: undefined,
-      dataSize: undefined,
-      indexSize: undefined
+    // 字段数走 pragma_table_info（纯元数据，不扫表）；行数用 COUNT(*)（SQLite 本地文件、
+    // 走主键/rowid 计数很快）。两者都是「尽力而为」：单表失败不影响整个列表。
+    const tables = await Promise.all(result.map(async (row: any) => {
+      const table: TableEntity = {
+        name: row.name,
+        type: row.type,
+        rowCount: undefined,
+        dataSize: undefined,
+        indexSize: undefined,
+        columnCount: undefined
+      };
+      try {
+        // pragma_table_info 是表函数：参数必须是字符串字面量（双引号会被当作列名解析报
+        // "no such column"），这里用绑定参数传表名，避免拼接引号与注入问题
+        const cols = await dataSource.query(
+          `SELECT COUNT(*) as cnt FROM pragma_table_info(?)`,
+          [row.name]
+        );
+        table.columnCount = Number(cols?.[0]?.cnt ?? 0);
+      } catch { /* 老版本 SQLite 不支持 pragma_table_info 表函数 */ }
+      try {
+        const cnt = await dataSource.query(`SELECT COUNT(*) as cnt FROM ${this.quoteIdentifier(row.name)}`);
+        table.rowCount = Number(cnt?.[0]?.cnt ?? 0);
+      } catch { /* 虚拟表/权限问题等：保持 undefined */ }
+      return table;
     }));
+    return tables;
   }
 
   /**

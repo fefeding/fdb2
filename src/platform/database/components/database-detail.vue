@@ -142,7 +142,7 @@
                   <div class="table-info">
                     <div class="table-name-wrapper">
                       <div class="table-name" :title="table.name">{{ table.name }}</div>
-                      <div class="table-engine">{{ table.engine || '-' }}</div>
+                      <div class="table-engine" v-if="tableBadge(table)" :title="tableBadgeTitle(table)">{{ tableBadge(table) }}</div>
                     </div>
                     <div class="table-comment-header" v-if="table.comment" :title="table.comment">
                       {{ table.comment }}
@@ -158,16 +158,24 @@
                   </div>
                 </div>
                 <div class="card-body">
-                    <div class="table-stats">
-                      <div class="stat" v-if="table.rowCount !== undefined">
-                        <span class="stat-label">{{ $t('databaseDetail.rowCountLabel') }}</span>
-                        <span class="stat-value">{{ formatNumber(table.rowCount) }}</span>
-                      </div>
-                      <div class="stat" v-if="table.dataSize !== undefined">
-                        <span class="stat-label">{{ $t('databaseDetail.size') }}</span>
-                        <span class="stat-value">{{ formatSize(table.dataSize) }}</span>
-                      </div>
+                  <!-- 统计区：字段数 / 行数 / 大小，仅展示后端返回了数据的项；
+                       各数据库类型都能至少拿到其中一项（字段数来自元数据），不会再出现空白卡片 -->
+                  <div class="table-stats">
+                    <div class="stat" v-if="tableStats(table).length">
+                      <span
+                        v-for="item in tableStats(table)"
+                        :key="item.label"
+                        class="stat-item"
+                        :title="item.title"
+                      >
+                        <span class="stat-label">{{ item.label }}</span>
+                        <span class="stat-value">{{ item.value }}</span>
+                      </span>
                     </div>
+                    <div class="stat stat-empty" v-else>
+                      <span class="stat-label">{{ $t('databaseDetail.noStats') }}</span>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -582,6 +590,61 @@ function formatSize(bytes: number): string {
 function formatNumber(num: number): string {
   return num.toLocaleString();
 }
+
+/**
+ * 表名右侧的徽标：有引擎显示引擎（MySQL/ClickHouse），
+ * 文档型显示 集合/视图 类型，其余显示表类型；没有可用信息时不渲染（不再显示占位 "-"）。
+ */
+function tableBadge(table: TableEntity): string {
+  const engine = String(table.engine || '').trim();
+  if (engine) return engine;
+  if (isDocDb.value) {
+    return table.type === 'view' ? t('databaseDetail.typeView') : t('databaseDetail.typeCollection');
+  }
+  const type = String(table.type || '').trim().toUpperCase();
+  if (type === 'VIEW') return t('databaseDetail.typeView');
+  if (type === 'BASE TABLE' || type === 'TABLE') return t('databaseDetail.typeTable');
+  return '';
+}
+
+function tableBadgeTitle(table: TableEntity): string {
+  return table.engine ? t('databaseDetail.engineLabel') : t('databaseDetail.typeLabel');
+}
+
+interface TableStatItem {
+  label: string;
+  value: string;
+  title?: string;
+}
+
+/**
+ * 卡片统计项：字段数 / 行数 / 大小，只返回后端实际给了数据的项。
+ * 行数对 PG/Oracle/CRDB 是优化器估算值（reltuples / NUM_ROWS），title 里说明来源避免误读。
+ */
+function tableStats(table: TableEntity): TableStatItem[] {
+  const items: TableStatItem[] = [];
+  if (table.columnCount != null) {
+    items.push({ label: t('databaseDetail.columnCountLabel'), value: formatNumber(table.columnCount) });
+  }
+  if (table.rowCount != null && !Number.isNaN(Number(table.rowCount))) {
+    const estimated = isEstimatedRowCount.value;
+    items.push({
+      label: t('databaseDetail.rowCountLabel'),
+      value: formatNumber(Number(table.rowCount)),
+      title: estimated ? t('databaseDetail.rowCountEstimated') : undefined
+    });
+  }
+  if (table.dataSize != null && !Number.isNaN(Number(table.dataSize))) {
+    items.push({ label: t('databaseDetail.size'), value: formatSize(Number(table.dataSize)) });
+  }
+  return items;
+}
+
+// PostgreSQL / Oracle / CockroachDB 的行数来自统计信息（reltuples / NUM_ROWS），是估算值
+const ESTIMATED_ROW_COUNT_TYPES = new Set(['postgres', 'postgresql', 'cockroachdb', 'cockroach', 'oracle']);
+const isEstimatedRowCount = computed(() =>
+  ESTIMATED_ROW_COUNT_TYPES.has(String((props.connection as any)?.type || '').toLowerCase())
+);
 
 function selectTable(table: TableEntity) {
   // @ts-ignore
@@ -1293,11 +1356,13 @@ function handleExecuteSQL(sql: string) {
 
 .table-stats {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 1.25rem;
   margin-bottom: 0;
   flex-wrap: wrap;
   min-width: 0;
+  /* 正文固定最小高度：各数据库类型的卡片高度一致，不会因某类型缺数据而塌成一条细线 */
+  min-height: 28px;
 }
 
 .stat {
@@ -1307,6 +1372,14 @@ function handleExecuteSQL(sql: string) {
   gap: 0;
 }
 
+/* 卡片内单个统计项：标签与数值同一行紧凑排布（"字段 5  行数 1.2k  大小 16 KB"） */
+.stat-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.375rem;
+  white-space: nowrap;
+}
+
 /* 卡片内的统计字号覆盖（不影响顶部数据库统计的大号数字） */
 .table-card .stat-label {
   font-size: 0.6875rem;
@@ -1314,9 +1387,15 @@ function handleExecuteSQL(sql: string) {
 }
 
 .table-card .stat-value {
-  font-size: 0.9375rem;
+  font-size: 0.8125rem;
   font-weight: 600;
   color: var(--db-dark-color);
+}
+
+/* 没有任何统计项时的占位文案：弱化显示，而不是留空白条 */
+.table-card .stat-empty .stat-label {
+  font-style: italic;
+  color: var(--db-text-faint);
 }
 
 .table-comment {

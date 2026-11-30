@@ -52,25 +52,30 @@ export class SAPHANADatabaseService extends BaseDatabaseService {
     try {
       const result = await dataSource.query(`
         SELECT 
-          TABLE_NAME as name,
+          t.TABLE_NAME as name,
           'table' as type,
-          COMMENTS as comment
+          t.COMMENTS as comment,
+          t.RECORD_COUNT as "rowCount",
+          t.TABLE_SIZE as "dataSize",
+          (SELECT COUNT(*) FROM TABLE_COLUMNS col
+            WHERE col.SCHEMA_NAME = t.SCHEMA_NAME AND col.TABLE_NAME = t.TABLE_NAME) as "columnCount"
         FROM 
-          TABLES
+          TABLES t
         WHERE 
-          SCHEMA_NAME = ?
-          AND IS_VALID = 'TRUE'
+          t.SCHEMA_NAME = ?
+          AND t.IS_VALID = 'TRUE'
         ORDER BY 
-          TABLE_NAME
+          t.TABLE_NAME
       `, [database]);
       
       return result.map((row: any) => ({
         name: row.name,
         type: row.type,
         comment: row.comment || '',
-        rowCount: undefined,
-        dataSize: undefined,
-        indexSize: undefined
+        rowCount: row.rowCount != null ? Number(row.rowCount) : undefined,
+        dataSize: row.dataSize != null ? Number(row.dataSize) : undefined,
+        indexSize: undefined,
+        columnCount: row.columnCount != null ? Number(row.columnCount) : undefined
       }));
     } catch (error) {
       console.error('获取SAP HANA表列表失败:', error);

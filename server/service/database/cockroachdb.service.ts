@@ -49,28 +49,53 @@ export class CockroachDBService extends BaseDatabaseService {
    * 连接已定位到目标数据库，无需再按库名过滤。
    */
   async getTables(dataSource: DataSource, database: string): Promise<TableEntity[]> {
+    // CockroachDB 两个坑（实测 v24.1）：
+    // 1) obj_description(c.oid) 会返回一条无关描述（"Calculates the number of rows."），
+    //    表注释必须走 pg_description JOIN pg_class（classoid='pg_class'）才是正确值；
+    // 2) pg_class.reltuples 恒为 NULL，行数在 crdb_internal.table_row_statistics（按 table_id）。
     const result = await dataSource.query(`
       SELECT
         c.relname as name,
         'table' as type,
-        obj_description(c.oid) as comment
+        c.oid as "oid",
+        (SELECT COUNT(*) FROM pg_attribute a
+          WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) as "columnCount",
+        d.description as comment
       FROM
         pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
+        LEFT JOIN pg_description d ON d.objoid = c.oid AND d.classoid = 'pg_class'::regclass
       WHERE
         c.relkind = 'r'
-        AND n.nspname NOT IN ('information_schema', 'pg_catalog', 'system')
+        AND n.nspname NOT IN ('information_schema', 'pg_catalog', 'system', 'crdb_internal', 'pg_extension')
+        -- CRDB 启用 spatial 后会在 public 下自动建 PostGIS 兼容元数据表，属于系统表，不展示
+        AND c.relname NOT IN ('geography_columns', 'geometry_columns', 'spatial_ref_sys')
       ORDER BY
         c.relname
     `);
+
+    // 行数统计单独查：不同 CRDB 版本 table_row_statistics 列名/可用性不同，失败不影响列表
+    const rowCountMap: Record<string, number> = {};
+    try {
+      const stats = await dataSource.query(
+        `SELECT table_id, estimated_row_count FROM crdb_internal.table_row_statistics WHERE estimated_row_count IS NOT NULL`
+      );
+      (stats || []).forEach((r: any) => {
+        if (r.table_id != null && r.estimated_row_count != null) {
+          rowCountMap[String(r.table_id)] = Number(r.estimated_row_count);
+        }
+      });
+    } catch { /* 老版本无此虚拟表：保持无行数 */ }
 
     return result.map((row: any) => ({
       name: row.name,
       type: row.type,
       comment: row.comment || '',
-      rowCount: undefined,
+      rowCount: rowCountMap[String(row.oid)],
       dataSize: undefined,
-      indexSize: undefined
+      indexSize: undefined,
+      // pg 驱动把 bigint / COUNT 返回为字符串
+      columnCount: row.columnCount != null ? Number(row.columnCount) : undefined
     }));
   }
 

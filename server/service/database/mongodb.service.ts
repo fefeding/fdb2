@@ -90,15 +90,27 @@ export class MongoDBService extends BaseDatabaseService {
     try {
       const db = this.nativeDb(dataSource, database);
       const collections = await db.listCollections().toArray();
-      return collections
-        .filter((c: any) => c.name !== DB_INIT_MARKER)
-        .map((c: any) => ({
-        name: c.name,
-        type: c.type === 'view' ? 'view' : 'collection',
-        rowCount: undefined,
-        dataSize: undefined,
-        indexSize: undefined
+      const visible = collections.filter((c: any) => c.name !== DB_INIT_MARKER);
+
+      // 文档数/大小/索引大小来自 collStats（元数据读取，不扫描文档）；
+      // 并发对每个集合执行一次，单集合失败（权限不足/视图不支持）不影响列表。
+      const tables = await Promise.all(visible.map(async (c: any) => {
+        const table: TableEntity = {
+          name: c.name,
+          type: c.type === 'view' ? 'view' : 'collection',
+          rowCount: undefined,
+          dataSize: undefined,
+          indexSize: undefined
+        };
+        try {
+          const stats = await db.command({ collStats: c.name });
+          table.rowCount = stats?.count;
+          table.dataSize = stats?.size;
+          table.indexSize = stats?.totalIndexSize;
+        } catch { /* collStats 不可用时保持 undefined */ }
+        return table;
       }));
+      return tables;
     } catch (error) {
       console.error('获取MongoDB集合列表失败:', error);
       return [];

@@ -163,6 +163,11 @@ export interface TableEntity {
   indexSize: number;
 
   /**
+   * 字段数（列表卡片展示用；各方言从元数据直接统计）
+   */
+  columnCount?: number;
+
+  /**
    * 字符集
    */
   charset?: string;

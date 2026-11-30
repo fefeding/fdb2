@@ -83,23 +83,39 @@ export class OracleService extends BaseDatabaseService {
    * 获取Oracle表列表
    */
   async getTables(dataSource: DataSource, database: string): Promise<TableEntity[]> {
+    // NUM_ROWS/BLOCKS 来自 DBMS_STATS 优化器统计（需 ANALYZE，否则为 NULL，不触发全表扫描）；
+    // BLOCKS * 块大小(默认 8K) 估算数据大小；字段数从 ALL_TAB_COLUMNS 元数据聚合。
+    // 注释取自 USER_TAB_COMMENTS（当前用户视图，无 OWNER 列）。
+    // 注意：dbQuery 会把键名统一转小写，所以别名全部用小写（rowcount/datasize/columncount）。
+    // SYSTEM 等内置账号下有大量 AQ$/MVIEW$/SCHEDULER$ 等系统表：用 all_users.oracle_maintained='N'
+    // 这一官方标记过滤掉全部内置 schema 的表（12c+ 可用），而不是硬编码表名黑名单。
     const result = await this.dbQuery(dataSource, `
       SELECT 
-        table_name as "name",
-        'TABLE' as "type"
-      FROM all_tables 
-      WHERE owner = USER
-        AND table_name NOT LIKE 'BIN$%'
-        AND temporary = 'N'
-      ORDER BY table_name
+        t.table_name as "name",
+        'TABLE' as "type",
+        t.num_rows as "rowcount",
+        t.blocks * 8192 as "datasize",
+        (SELECT COUNT(*) FROM all_tab_columns col
+          WHERE col.owner = t.owner AND col.table_name = t.table_name) as "columncount",
+        (SELECT SUBSTR(tc.comments, 1, 4000) FROM user_tab_comments tc
+          WHERE tc.table_name = t.table_name) as "comment"
+      FROM all_tables t
+      JOIN all_users u ON u.username = t.owner
+      WHERE t.owner = USER
+        AND t.table_name NOT LIKE 'BIN$%'
+        AND t.temporary = 'N'
+        AND u.oracle_maintained = 'N'
+      ORDER BY t.table_name
     `);
 
     return result.map((row: any) => ({
       name: row.name,
       type: row.type,
-      rowCount: undefined,
-      dataSize: undefined,
-      indexSize: undefined
+      rowCount: row.rowcount != null ? Number(row.rowcount) : undefined,
+      dataSize: row.datasize != null ? Number(row.datasize) : undefined,
+      indexSize: undefined,
+      columnCount: row.columncount != null ? Number(row.columncount) : undefined,
+      comment: row.comment || ''
     }));
   }
 

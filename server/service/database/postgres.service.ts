@@ -39,25 +39,34 @@ export class PostgreSQLService extends BaseDatabaseService {
    * 获取PostgreSQL表列表
    */
   async getTables(dataSource: DataSource, database: string): Promise<TableEntity[]> {
+    // 直接查 pg_class：information_schema.tables 没有 oid/行数/大小；
+    // reltuples 是规划器估算值（无需全表扫描），大小用 pg_total_relation_size（含索引与 TOAST）。
+    // 注意 pg_class 的 relname 不区分 schema，必须用 pg_namespace 限定 schema，否则同名表会重复/串注释。
     const result = await dataSource.query(`
-      SELECT 
-        t.table_name as name,
+      SELECT
+        c.relname as name,
         'BASE TABLE' as type,
-        '' as collation,
+        c.reltuples::bigint as "rowCount",
+        pg_total_relation_size(c.oid) as "dataSize",
+        (SELECT COUNT(*) FROM pg_attribute a
+          WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) as "columnCount",
         obj_description(c.oid) as comment
-      FROM information_schema.tables t
-      LEFT JOIN pg_class c ON c.relname = t.table_name
-      WHERE t.table_schema NOT IN ('information_schema', 'pg_catalog')
-        AND t.table_type = 'BASE TABLE'
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname NOT IN ('information_schema', 'pg_catalog', 'pg_toast')
+        AND n.nspname NOT LIKE 'pg_temp_%'
+        AND c.relkind = 'r'
+      ORDER BY c.relname
     `);
 
     return result.map((row: any) => ({
       name: row.name,
       type: row.type,
-      rowCount: undefined,
-      dataSize: undefined,
+      // pg 驱动把 bigint / COUNT 返回为字符串，统一转成数字供前端展示
+      rowCount: row.rowCount != null ? Number(row.rowCount) : undefined,
+      dataSize: row.dataSize != null ? Number(row.dataSize) : undefined,
       indexSize: undefined,
-      collation: row.collation,
+      columnCount: row.columnCount != null ? Number(row.columnCount) : undefined,
       comment: row.comment || ''
     }));
   }

@@ -75,6 +75,11 @@ export class TableEntity {
   indexSize: number;
 
   /**
+   * 字段数（列表卡片展示用；由各方言 getTables 从元数据直接统计，不走逐表 getColumns）
+   */
+  columnCount?: number;
+
+  /**
    * 字符集
    */
   charset?: string;

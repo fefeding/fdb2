@@ -219,7 +219,9 @@ export class MySQLService extends BaseDatabaseService {
         TABLE_COLLATION as collation,
         CREATE_TIME as createdAt,
         UPDATE_TIME as updatedAt,
-        TABLE_COMMENT as comment
+        TABLE_COMMENT as comment,
+        (SELECT COUNT(*) FROM information_schema.COLUMNS col
+          WHERE col.TABLE_SCHEMA = TABLES.TABLE_SCHEMA AND col.TABLE_NAME = TABLES.TABLE_NAME) as columnCount
       FROM information_schema.TABLES 
       WHERE TABLE_SCHEMA = ?
     `, [database]);
@@ -234,7 +236,8 @@ export class MySQLService extends BaseDatabaseService {
       collation: row.collation,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
-      comment: row.comment
+      comment: row.comment,
+      columnCount: row.columnCount != null ? Number(row.columnCount) : undefined
     }));
   }
 
