@@ -9,6 +9,7 @@ import {
 } from '../../model/database.entity';
 import * as fs from 'fs';
 import * as path from 'path';
+import { getDataPath } from '../../utils/data-dir';
 import { canonicalizeTableEntity } from '../../core/schema/canonical';
 import { emitCreateDdl } from '../../core/schema/ddl-emitter';
 
@@ -472,7 +473,7 @@ export class SAPHANADatabaseService extends BaseDatabaseService {
    */
   async backupDatabase(dataSource: DataSource, databaseName: string, options?: any): Promise<string> {
     try {
-      const backupPath = options?.path || path.join(__dirname, '..', '..', '..', 'data', 'backups');
+      const backupPath = options?.path || getDataPath('backups');
       if (!fs.existsSync(backupPath)) {
         fs.mkdirSync(backupPath, { recursive: true });
       }
@@ -507,7 +508,7 @@ export class SAPHANADatabaseService extends BaseDatabaseService {
    */
   async exportTableDataToSQL(dataSource: DataSource, databaseName: string, tableName: string, options?: any): Promise<string> {
     try {
-      const exportPath = options?.path || path.join(__dirname, '..', '..', '..', 'data', 'exports');
+      const exportPath = options?.path || getDataPath('exports');
       if (!fs.existsSync(exportPath)) {
         fs.mkdirSync(exportPath, { recursive: true });
       }
@@ -578,7 +579,7 @@ export class SAPHANADatabaseService extends BaseDatabaseService {
    */
   async exportTableDataToCSV(dataSource: DataSource, databaseName: string, tableName: string, options?: any): Promise<string> {
     try {
-      const exportPath = options?.path || path.join(__dirname, '..', '..', '..', 'data', 'exports');
+      const exportPath = options?.path || getDataPath('exports');
       if (!fs.existsSync(exportPath)) {
         fs.mkdirSync(exportPath, { recursive: true });
       }
@@ -646,7 +647,7 @@ export class SAPHANADatabaseService extends BaseDatabaseService {
    */
   async exportTableDataToJSON(dataSource: DataSource, databaseName: string, tableName: string, options?: any): Promise<string> {
     try {
-      const exportPath = options?.path || path.join(__dirname, '..', '..', '..', 'data', 'exports');
+      const exportPath = options?.path || getDataPath('exports');
       if (!fs.existsSync(exportPath)) {
         fs.mkdirSync(exportPath, { recursive: true });
       }

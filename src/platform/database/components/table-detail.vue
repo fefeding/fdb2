@@ -399,8 +399,29 @@ import { exportDataToCSV, exportDataToJSON, exportDataToExcel, formatFileName } 
 import { modal } from '@/utils/modal';
 import { toast } from '@/utils/toast';
 import { isNumericType, isBooleanType } from '@/utils/database-types';
-import { isVSCode } from '@/base/detect';
+import { isVSCode, isElectron } from '@/base/detect';
 import { isVscodeWebview, vscodePickSaveFolder, vscodeSaveFile, vscodeNotifyExported } from '@/platform/vscode/rpc';
+import { electronPickSaveFolder, electronShowItemInFolder } from '@/utils/electron-files';
+
+/**
+ * 桌面端（VSCode / Electron）导出前让用户选择保存目录；Web 端由后端使用默认目录。
+ * 返回 undefined 表示用户取消选择。
+ */
+async function pickExportDir(): Promise<string | undefined | null> {
+  if (isVSCode) return vscodePickSaveFolder();
+  if (isElectron) return electronPickSaveFolder();
+  return undefined;
+}
+
+/** 导出成功后的提示：VSCode 走原生通知并定位文件；Electron 直接在文件管理器中显示；其余弹窗展示路径 */
+async function notifyExported(filePath: string) {
+  if (isVscodeWebview()) {
+    vscodeNotifyExported(filePath);
+    return;
+  }
+  if (isElectron && electronShowItemInFolder(filePath)) return;
+  await modal.success(t('tableDetail.exportSuccess', { path: filePath }));
+}
 
 
 // Props
@@ -884,15 +905,12 @@ async function exportTableData(format: 'csv' | 'json' | 'excel') {
         return null;
       }
 
-      // VSCode 环境：先让用户选择文件保存位置（目录），再传给后端
+      // 桌面端：先让用户选择保存位置（目录），再传给后端
       let options: { path?: string; jobId: string };
-      if (isVSCode) {
-        const dir = await vscodePickSaveFolder();
-        if (dir === null) return null; // 用户取消选择
-        options = { path: dir, jobId };
-      } else {
-        options = { jobId };
-      }
+      const dir = await pickExportDir();
+      if (dir === null) return null; // 用户取消选择
+      options = { jobId };
+      if (dir) options.path = dir;
 
       // 调用后端API导出表数据
       let response;
@@ -936,8 +954,7 @@ async function exportTableData(format: 'csv' | 'json' | 'excel') {
   // 通知在导出态结束后再做，避免弹窗停留期间按钮一直显示「正在导出中」
   if (!outcome) return;
   if (outcome.ok) {
-    if (isVscodeWebview() && outcome.path) vscodeNotifyExported(outcome.path);
-    else await modal.success(t('tableDetail.exportSuccess', { path: outcome.path }));
+    await notifyExported(outcome.path);
   } else {
     await modal.error(t('tableDetail.exportFailed') + ': ' + outcome.msg);
   }
@@ -1015,15 +1032,12 @@ async function exportTableDataSQL() {
         return null;
       }
 
-      // VSCode 环境：先让用户选择文件保存位置（目录），再传给后端
+      // 桌面端：先让用户选择保存位置（目录），再传给后端
       let options: { path?: string; jobId: string };
-      if (isVSCode) {
-        const dir = await vscodePickSaveFolder();
-        if (dir === null) return null; // 用户取消选择
-        options = { path: dir, jobId };
-      } else {
-        options = { jobId };
-      }
+      const dir = await pickExportDir();
+      if (dir === null) return null; // 用户取消选择
+      options = { jobId };
+      if (dir) options.path = dir;
 
       // 调用后端API导出表数据
       const response = await databaseService.exportTableDataToSQL(
@@ -1043,8 +1057,7 @@ async function exportTableDataSQL() {
 
   if (!outcome) return;
   if (outcome.ok) {
-    if (isVscodeWebview() && outcome.path) vscodeNotifyExported(outcome.path);
-    else await modal.success(t('tableDetail.exportSuccess', { path: outcome.path }));
+    await notifyExported(outcome.path);
   } else {
     await modal.error(t('tableDetail.exportFailed') + ': ' + outcome.msg);
   }

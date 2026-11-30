@@ -1,6 +1,7 @@
 import { DataSource } from 'typeorm';
 import * as fs from 'fs';
 import * as path from 'path';
+import { getDataPath } from '../../utils/data-dir';
 import {
   DatabaseEntity,
   TableEntity,
@@ -463,7 +464,7 @@ export abstract class BaseDatabaseService {
     options: any,
     fetchBatch: (offset: number, batchSize: number) => Promise<any[]>
   ): Promise<string> {
-    const exportPath = options?.path || path.join(__dirname, '..', '..', '..', 'data', 'exports');
+    const exportPath = options?.path || getDataPath('exports');
     if (!fs.existsSync(exportPath)) {
       fs.mkdirSync(exportPath, { recursive: true });
     }

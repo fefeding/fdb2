@@ -6,7 +6,7 @@
  * 开发模式：连接 Vite 开发服务器（API 走 HTTP）
  */
 
-const { app, BrowserWindow, shell, ipcMain, protocol, net, Menu } = require('electron');
+const { app, BrowserWindow, shell, ipcMain, protocol, net, Menu, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { initAutoUpdater } = require('./updater');
@@ -110,6 +110,28 @@ function setupApiIPC() {
       console.error('[IPC] API request failed:', err);
       return { ret: 500, msg: err.message || 'Internal error' };
     }
+  });
+
+  // 目录选择（导出/备份前让用户指定落盘位置，避免写到 app.asar 或隐藏目录）
+  ipcMain.handle('dialog:pickFolder', async (_event, defaultPath) => {
+    const options = {
+      title: '选择保存目录',
+      properties: ['openDirectory', 'createDirectory'],
+    };
+    // 只接受绝对路径作为默认目录，且该目录必须真实存在
+    if (typeof defaultPath === 'string' && path.isAbsolute(defaultPath) && fs.existsSync(defaultPath)) {
+      options.defaultPath = defaultPath;
+    }
+    const result = await dialog.showOpenDialog(mainWindow, options);
+    if (result.canceled || !result.filePaths?.length) return null;
+    return result.filePaths[0];
+  });
+
+  // 在 Finder / 资源管理器中显示文件
+  ipcMain.handle('shell:showItemInFolder', (_event, filePath) => {
+    if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) return false;
+    shell.showItemInFolder(filePath);
+    return true;
   });
 }
 

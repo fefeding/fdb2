@@ -49,11 +49,24 @@ const clip = {
   },
 };
 
+// 文件/目录选择与定位（导出、备份等写文件场景使用）
+const files = {
+  /** 弹出目录选择框，返回所选路径；用户取消时返回 null */
+  pickFolder(defaultPath) {
+    return ipcRenderer.invoke('dialog:pickFolder', defaultPath);
+  },
+  /** 在 Finder/资源管理器中显示并选中指定文件 */
+  showItemInFolder(filePath) {
+    return ipcRenderer.invoke('shell:showItemInFolder', filePath);
+  },
+};
+
 contextBridge.exposeInMainWorld('electronAPI', {
   isElectron: true,
   isPackaged: !process.env.ELECTRON_DEV,
   platform: process.platform,
   api,
   clipboard: clip,
+  files,
   updater,
 });
