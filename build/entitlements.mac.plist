@@ -8,6 +8,12 @@
     <true/>
     <key>com.apple.security.cs.allow-dyld-environment-variables</key>
     <true/>
+    <!-- Required for ad-hoc signed builds: without a Team ID, library validation rejects
+         the Electron Framework and native .node modules at dyld load time
+         ("mapping process and mapped file have different Team IDs"), so the app dies
+         silently on launch and never appears in Launchpad/Dock. -->
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
     <key>com.apple.security.network.client</key>
     <true/>
     <key>com.apple.security.network.server</key>

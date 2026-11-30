@@ -211,12 +211,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/electron-build.js --platform=mac
 
-      - name: Ad-hoc codesign (no Apple cert in CI)
-        run: |
-          find release -name "*.app" -maxdepth 3 | while read app; do
-            echo "Ad-hoc signing: $app"
-            codesign --force --deep --sign - "$app" || true
-          done
+      # NOTE: do NOT re-sign release/*.app after electron-builder has produced the DMG/ZIP.
+      # The DMG is already sealed at that point; re-signing with `--deep --force` on a
+      # hardenedRuntime bundle produces "code has no resources but signature indicates
+      # they must be present" and Gatekeeper silently kills the app on launch.
+      # Ad-hoc signing is handled by electron-builder itself (mac.identity="-").
 
       - name: Upload artifacts to Release
         uses: softprops/action-gh-release@v2
