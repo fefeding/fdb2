@@ -5,12 +5,16 @@ import {
   DatabaseEntity,
   TableEntity
 } from '../../model/database.entity';
-import { getDialectInfo, getHealthCheckMode, quoteIdentifier } from '../../core/dialect';
+import { getDialectInfo, getHealthCheckMode, quoteIdentifier, type DialectKind } from '../../core/dialect';
 import { classifySql } from '../../core/query-builder';
 import { isSafeReadOnlySql } from '../../core/sql-safety';
+import { normalizePlan } from '../../core/query-plan';
+import { collectRelations, suggestIndexes } from '../../core/index-advisor';
 import {
+  aggregateSlowQueries,
   clearSlowQueries,
   listSlowQueries,
+  redactSqlForMetrics,
   recordQuery,
   type QuerySource
 } from '../../core/query-metrics';
@@ -18,6 +22,12 @@ import { canonicalizeTableEntity, canonicalizeTableSpec } from '../../core/schem
 import { diffTable } from '../../core/schema/diff';
 import { ddlCapabilities, emitAlterDdl, emitCreateDdl, tableNameEquals } from '../../core/schema/ddl-emitter';
 import type { DdlCapability, DdlExecuteResult, DdlPreview, TableSpec } from '../../model/ddl-spec';
+import {
+  compareCrossDbTable,
+  matchCrossDbTables,
+  summarizeCrossDbDiff,
+  type CrossDbTableInput
+} from '../../core/schema/cross-db-diff';
 import { MySQLService } from './mysql.service';
 import { PostgreSQLService } from './postgres.service';
 import { SQLiteService } from './sqlite.service';
@@ -1501,6 +1511,89 @@ export class DatabaseService {
     }
   }
 
+  /** 查询分析：只读 EXPLAIN + 归一化树 + 索引建议 + 本进程慢查询归因 */
+  async analyzeQueryPlan(connectionId: string, sql: string, databaseName?: string): Promise<any> {
+    const explained = await this.explainQuery(connectionId, sql, databaseName);
+    const analyzedAt = new Date().toISOString();
+    if (!explained.supported) {
+      return {
+        ...explained,
+        tree: null,
+        planStats: null,
+        issues: [],
+        suggestions: [],
+        slowQuery: null,
+        analyzedAt
+      };
+    }
+
+    const normalized = normalizePlan(explained.dialect, explained.plan);
+    const samples = listSlowQueries({ connectionId, limit: 200 })
+      .filter((item) => item.sql === redactSqlForMetrics(sql));
+    const maxMs = samples.reduce((max, item) => Math.max(max, item.durationMs), 0);
+    const avgMs = samples.length
+      ? Math.round((samples.reduce((sum, item) => sum + item.durationMs, 0) / samples.length) * 100) / 100
+      : 0;
+
+    const indexesByTable: Record<string, any[]> = {};
+    try {
+      const dataSource = await this.connectionService.getActiveConnection(connectionId, databaseName);
+      const service = this.getDatabaseService(String(dataSource.options.type || ''));
+      const dbName = databaseName || String((dataSource.options as any).database || '');
+      for (const table of collectRelations(normalized).slice(0, 5)) {
+        try {
+          indexesByTable[table] = await service.getIndexes(dataSource, dbName, table);
+        } catch {
+          indexesByTable[table] = [];
+        }
+      }
+    } catch {
+      // 取索引失败不影响已拿到的执行计划：降级为无索引上下文的建议
+    }
+
+    return {
+      ...explained,
+      tree: normalized.root,
+      planStats: {
+        nodeCount: normalized.nodeCount,
+        rawRows: normalized.rawRows,
+        issueCount: normalized.issues.length
+      },
+      issues: normalized.issues,
+      suggestions: suggestIndexes({
+        dialect: explained.dialect,
+        sql,
+        plan: normalized,
+        indexesByTable,
+        durationMs: maxMs,
+        sampleCount: samples.length
+      }),
+      slowQuery: samples.length
+        ? { count: samples.length, maxMs, avgMs, lastSeen: samples[0]?.timestamp || '' }
+        : null,
+      analyzedAt
+    };
+  }
+
+  /** 只取索引建议，供表详情/工具栏直接调用 */
+  async getIndexSuggestions(connectionId: string, sql: string, databaseName?: string): Promise<any> {
+    const result = await this.analyzeQueryPlan(connectionId, sql, databaseName);
+    return {
+      supported: result.supported,
+      ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
+      ...(result.reason ? { reason: result.reason } : {}),
+      dialect: result.dialect,
+      suggestions: result.suggestions,
+      issues: result.issues
+    };
+  }
+
+  /** 按脱敏 SQL 聚合的本进程慢查询归因 */
+  getSlowQueryInsights(connectionId: string, limit = 20): any[] {
+    if (!connectionId) throw new Error('Missing connection id');
+    return aggregateSlowQueries(connectionId, Number(limit));
+  }
+
   /** 资源指标：只取允许的只读指标，无权限/无等价物时逐项降级 */
   async getResourceMetrics(connectionId: string, databaseName?: string): Promise<any> {
     const dataSource = await this.connectionService.getActiveConnection(connectionId, databaseName);
@@ -1537,6 +1630,10 @@ export class DatabaseService {
     try {
       let value: number | null = null;
       switch (info.kind) {
+        case 'sqlite':
+          // 嵌入式单进程连接，没有独立连接数视图；用 1 表示当前进程持有的连接。
+          value = 1;
+          break;
         case 'mysql': {
           const rows = await dataSource.query("SHOW STATUS LIKE 'Threads_connected'");
           const row = Array.isArray(rows) ? rows.find((item: any) => item?.Variable_name === 'Threads_connected') || rows[0] : null;
@@ -1569,13 +1666,31 @@ export class DatabaseService {
       activeConnections = metric(null, false, error?.message ? String(error.message).split('\n')[0] : String(error), 'METRIC_QUERY_FAILED');
     }
 
-    const unavailable = '该指标需要数据库侧系统视图或额外权限，当前未提供';
+    let tableCount = metric(null, false, '表数量不可用', 'METRIC_TABLE_COUNT_UNAVAILABLE');
+    try {
+      const tables = await service.getTables(dataSource, dbName);
+      tableCount = metric(Array.isArray(tables) ? tables.length : 0, true);
+    } catch (error: any) {
+      tableCount = metric(null, false, error?.message ? String(error.message).split('\n')[0] : String(error), 'METRIC_QUERY_FAILED');
+    }
+
+    const insights = aggregateSlowQueries(connectionId, 5);
+    const slowQueries = metric({
+      sampleCount: insights.reduce((sum, item) => sum + item.count, 0),
+      groups: insights.map((item) => ({
+        sql: item.sql, count: item.count, p95Ms: item.p95Ms, maxMs: item.maxMs, totalMs: item.totalMs
+      }))
+    }, true);
+
+    const unavailable = '该指标需要数据库侧系统视图或宿主进程采样，当前版本不采集；可用慢查询归因与连接数代替';
     return {
       dialect: info.kind,
       collectedAt: new Date().toISOString(),
       activeConnections,
       databaseSizeBytes,
       diskUsedBytes: databaseSizeBytes,
+      tableCount,
+      slowQueries,
       cpuPercent: metric(null, false, unavailable, 'METRIC_SYSTEM_VIEW_REQUIRED'),
       memoryUsedBytes: metric(null, false, unavailable, 'METRIC_SYSTEM_VIEW_REQUIRED'),
       networkBytesPerSec: metric(null, false, unavailable, 'METRIC_SYSTEM_VIEW_REQUIRED'),
@@ -1746,5 +1861,149 @@ export class DatabaseService {
       default:
         return {};
     }
+  }
+
+  /** 读取一侧的实际表结构（列 + 注释），供跨库 diff 使用 */
+  private async loadCrossDbStructures(
+    connectionId: string,
+    database: string,
+    requested: string[] | undefined,
+    limit: number
+  ): Promise<{ inputs: CrossDbTableInput[]; errors: string[]; truncated: boolean }> {
+    const dataSource = await this.connectionService.getActiveConnection(connectionId, database);
+    const service = this.getDatabaseService(String(dataSource.options.type || ''));
+    const allTables = await service.getTables(dataSource, database);
+    const wanted = Array.isArray(requested) && requested.length
+      ? new Set(requested.map((name) => String(name).toLowerCase()))
+      : null;
+    const tables = (Array.isArray(allTables) ? allTables : [])
+      .filter((table: any) => !wanted || wanted.has(String(table?.name || '').toLowerCase()))
+      .slice(0, limit);
+    const inputs: CrossDbTableInput[] = [];
+    const errors: string[] = [];
+    for (const table of tables) {
+      const name = String(table?.name || '').trim();
+      if (!name) continue;
+      try {
+        const columns = await service.getColumns(dataSource, database, name);
+        inputs.push({
+          name,
+          ...(table?.comment ? { comment: String(table.comment) } : {}),
+          columns: Array.isArray(columns) ? columns : []
+        });
+      } catch (error: any) {
+        errors.push(`${name}: ${error?.message ? String(error.message).split('\n')[0] : String(error)}`);
+      }
+    }
+    return { inputs, errors, truncated: (Array.isArray(allTables) ? allTables.length : 0) > limit };
+  }
+
+  /**
+   * 跨库结构 diff：两侧都实时读取，DDL 按目标库方言生成。
+   * 只计算不执行；执行必须重新走 executeCrossDbMigration 重新生成语句。
+   */
+  async previewCrossDbDiff(
+    source: { connectionId: string; database: string },
+    target: { connectionId: string; database: string },
+    options: { tables?: string[]; limit?: number } = {}
+  ): Promise<any> {
+    if (!source?.connectionId || !source?.database || !target?.connectionId || !target?.database) {
+      throw new Error('Missing parameters: source/target connectionId and database');
+    }
+    const limit = Math.max(1, Math.min(500, Number(options?.limit) || 200));
+    const [sourceDs, targetDs] = await Promise.all([
+      this.connectionService.getActiveConnection(source.connectionId, source.database),
+      this.connectionService.getActiveConnection(target.connectionId, target.database)
+    ]);
+    const sourceKind = getDialectInfo(String(sourceDs.options.type || '')).kind as DialectKind;
+    const targetKind = getDialectInfo(String(targetDs.options.type || '')).kind as DialectKind;
+    const [sourceStructures, targetStructures] = await Promise.all([
+      this.loadCrossDbStructures(source.connectionId, source.database, options?.tables, limit),
+      this.loadCrossDbStructures(target.connectionId, target.database, options?.tables, limit)
+    ]);
+
+    const alterOptions = targetKind === 'oracle' ? { oracleSchema: target.database } : undefined;
+    const comparisons = matchCrossDbTables(sourceStructures.inputs, targetStructures.inputs)
+      .map((pair) => compareCrossDbTable(pair.source, pair.target, targetKind, {
+        ...(alterOptions ? { alterOptions } : {})
+      }));
+    const tables = comparisons.map((item) => ({
+      tableName: item.tableName,
+      sourceName: item.sourceName,
+      targetName: item.targetName,
+      status: item.status,
+      changeSet: item.changeSet,
+      statements: item.statements,
+      preview: item.statements.length ? item.statements.join(';\n') + ';' : '',
+      ...(item.error ? { error: item.error } : {})
+    }));
+
+    return {
+      source: { connectionId: source.connectionId, database: source.database, dialect: sourceKind },
+      target: { connectionId: target.connectionId, database: target.database, dialect: targetKind },
+      crossDialect: sourceKind !== targetKind,
+      tables,
+      summary: summarizeCrossDbDiff(comparisons),
+      readErrors: [
+        ...sourceStructures.errors.map((message) => `源库 ${message}`),
+        ...targetStructures.errors.map((message) => `目标库 ${message}`)
+      ],
+      requestedTables: options?.tables || [],
+      truncated: sourceStructures.truncated || targetStructures.truncated,
+      collectedAt: new Date().toISOString()
+    };
+  }
+
+  /**
+   * 执行勾选的跨库迁移：只接收表名，语句全部由后端重新预览生成，杜绝前端注入任意 SQL。
+   * 逐表事务，单表失败不影响其他表。
+   */
+  async executeCrossDbMigration(
+    source: { connectionId: string; database: string },
+    target: { connectionId: string; database: string },
+    tables: string[],
+    options: { limit?: number } = {}
+  ): Promise<any> {
+    if (!Array.isArray(tables) || tables.length === 0) throw new Error('Missing parameter: tables');
+    const preview = await this.previewCrossDbDiff(source, target, {
+      tables,
+      limit: Math.max(tables.length, 10, Number(options?.limit) || 0)
+    });
+    const dataSource = await this.connectionService.getActiveConnection(target.connectionId, target.database);
+    const service = this.getDatabaseService(String(dataSource.options.type || ''));
+    const allowed = new Set(tables.map((name) => String(name).toLowerCase()));
+    const results: any[] = [];
+
+    for (const item of preview.tables) {
+      if (!allowed.has(String(item.tableName || '').toLowerCase())) continue;
+      if (item.error) {
+        results.push({ table: item.tableName, ok: false, error: item.error });
+        continue;
+      }
+      if (!item.statements.length) {
+        results.push({ table: item.tableName, ok: true, skipped: true });
+        continue;
+      }
+      try {
+        await service.executeBatchQuery(dataSource, item.statements, { useTransaction: true });
+        this.invalidateTableList(target.connectionId, target.database);
+        results.push({ table: item.tableName, ok: true, statements: item.statements });
+      } catch (error: any) {
+        results.push({
+          table: item.tableName,
+          ok: false,
+          error: error?.message ? String(error.message).split('\n')[0] : String(error)
+        });
+      }
+    }
+
+    const failed = results.filter((item) => !item.ok).length;
+    return {
+      target,
+      results,
+      succeeded: results.length - failed,
+      failed,
+      message: failed ? `${failed} 张表执行失败` : `已处理 ${results.length} 张表`
+    };
   }
 }

@@ -35,6 +35,9 @@ const REQUIRED_STRING_PARAMS: Record<string, string[]> = {
   '/api/database/getSlowQueries': ['id'],
   '/api/database/clearSlowQueries': ['id'],
   '/api/database/explainQuery': ['id', 'sql'],
+  '/api/database/analyzeQueryPlan': ['id', 'sql'],
+  '/api/database/getIndexSuggestions': ['id', 'sql'],
+  '/api/database/getSlowQueryInsights': ['id'],
   '/api/database/getResourceMetrics': ['id'],
   '/api/database/checkHealth': ['id', 'databaseName'],
   '/api/database/getDatabases': ['id'],
@@ -859,6 +862,30 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       return await databaseService.explainQuery(id, sql, database);
     }
 
+    // /api/database/analyzeQueryPlan —— 执行计划树 + 索引建议 + 慢查询归因
+    if (pathname === '/api/database/analyzeQueryPlan') {
+      if (!isTrustedLocalRequest(headers)) throw Error('Forbidden origin');
+      const { id, sql, database } = body;
+      if (!id || !sql) throw Error('Missing parameters: id, sql');
+      return await databaseService.analyzeQueryPlan(id, sql, database);
+    }
+
+    // /api/database/getIndexSuggestions —— 只取索引建议
+    if (pathname === '/api/database/getIndexSuggestions') {
+      if (!isTrustedLocalRequest(headers)) throw Error('Forbidden origin');
+      const { id, sql, database } = body;
+      if (!id || !sql) throw Error('Missing parameters: id, sql');
+      return await databaseService.getIndexSuggestions(id, sql, database);
+    }
+
+    // /api/database/getSlowQueryInsights —— 按脱敏 SQL 聚合的慢查询归因
+    if (pathname === '/api/database/getSlowQueryInsights') {
+      if (!isTrustedLocalRequest(headers)) throw Error('Forbidden origin');
+      const { id, limit = 20 } = body;
+      if (!id) throw Error('Missing parameter: id');
+      return databaseService.getSlowQueryInsights(id, Number(limit));
+    }
+
     // /api/database/getResourceMetrics —— 只读资源指标（逐项降级）
     if (pathname === '/api/database/getResourceMetrics') {
       if (!isTrustedLocalRequest(headers)) throw Error('Forbidden origin');
@@ -1160,6 +1187,26 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
 
       const result = await databaseService.syncTable(id, syncConfig);
       return result;
+    }
+
+    // /api/database/previewCrossDbDiff —— 跨库结构差异（只计算，不执行）
+    if (pathname === '/api/database/previewCrossDbDiff') {
+      if (!isTrustedLocalRequest(headers)) throw Error('Forbidden origin');
+      const { source, target, tables, limit } = body;
+      if (!source?.connectionId || !source?.database || !target?.connectionId || !target?.database) {
+        throw Error('Missing parameters: source, target');
+      }
+      return await databaseService.previewCrossDbDiff(source, target, { tables, limit });
+    }
+
+    // /api/database/executeCrossDbMigration —— 只收表名，语句由后端重新生成
+    if (pathname === '/api/database/executeCrossDbMigration') {
+      if (!isTrustedLocalRequest(headers)) throw Error('Forbidden origin');
+      const { source, target, tables, limit } = body;
+      if (!source?.connectionId || !source?.database || !target?.connectionId || !target?.database || !Array.isArray(tables)) {
+        throw Error('Missing parameters: source, target, tables');
+      }
+      return await databaseService.executeCrossDbMigration(source, target, tables, { limit });
     }
 
     // /api/database/importData：浏览器解析文件后按批提交行数组，服务端按方言 bulkInsert

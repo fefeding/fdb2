@@ -205,6 +205,21 @@ export class DatabaseService {
     return request('/api/database/explainQuery', { id: connectionId, sql, database: databaseName });
   }
 
+  /** 只读执行计划（不支持的方言返回 supported:false） */
+  async analyzeQueryPlan(connectionId: string, sql: string, databaseName?: string) {
+    return request('/api/database/analyzeQueryPlan', { id: connectionId, sql, database: databaseName });
+  }
+
+  /** 索引建议（只给候选 DDL，不自动执行） */
+  async getIndexSuggestions(connectionId: string, sql: string, databaseName?: string) {
+    return request('/api/database/getIndexSuggestions', { id: connectionId, sql, database: databaseName });
+  }
+
+  /** 按脱敏 SQL 聚合的慢查询归因 */
+  async getSlowQueryInsights(connectionId: string, limit = 20) {
+    return request('/api/database/getSlowQueryInsights', { id: connectionId, limit });
+  }
+
   /** 只读资源指标（不支持的指标返回 supported:false） */
   async getResourceMetrics(connectionId: string, databaseName?: string) {
     return request('/api/database/getResourceMetrics', { id: connectionId, database: databaseName });
@@ -520,6 +535,11 @@ export class DatabaseService {
     return request('/api/database/runBackupSchedule', { id });
   }
 
+  /** 枚举服务端备份文件（用于恢复） */
+  async listBackups() {
+    return request('/api/database/listBackups', {});
+  }
+
   /**
    * 导出数据库架构（DDL）
    * 后端返回：{ success: boolean, schema: string }
@@ -695,5 +715,23 @@ export class DatabaseService {
       id: connectionId,
       syncConfig
     });
+  }
+
+  /** 跨库结构差异预览（只计算） */
+  async previewCrossDbDiff(
+    source: { connectionId: string; database: string },
+    target: { connectionId: string; database: string },
+    options: { tables?: string[]; limit?: number } = {}
+  ) {
+    return request('/api/database/previewCrossDbDiff', { source, target, ...options });
+  }
+
+  /** 按勾选表名执行跨库迁移；语句由后端重新生成 */
+  async executeCrossDbMigration(
+    source: { connectionId: string; database: string },
+    target: { connectionId: string; database: string },
+    tables: string[]
+  ) {
+    return request('/api/database/executeCrossDbMigration', { source, target, tables });
   }
 }

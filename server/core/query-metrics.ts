@@ -135,3 +135,56 @@ export function clearSlowQueries(connectionId?: string): number {
   }
   return before - samples.length;
 }
+
+export interface SlowQueryInsight {
+  fingerprint: string;
+  sql: string;
+  connectionId: string;
+  dialect: string;
+  count: number;
+  totalMs: number;
+  avgMs: number;
+  maxMs: number;
+  p95Ms: number;
+  lastSeen: string;
+  successRate: number;
+}
+
+/**
+ * 按已脱敏 SQL 聚合慢查询，给出"最值得优化"的查询清单。
+ * 采样文本本身已把字面量替换成 ?，因此同构 SQL 会自然归到同一组。
+ */
+export function aggregateSlowQueries(connectionId?: string, limit = 20): SlowQueryInsight[] {
+  const groups = new Map<string, SlowQuerySample[]>();
+  for (const sample of samples) {
+    if (connectionId && sample.connectionId !== connectionId) continue;
+    const key = `${sample.connectionId}\n${sample.dialect}\n${sample.sql}`;
+    const group = groups.get(key) || [];
+    group.push(sample);
+    groups.set(key, group);
+  }
+  const insights: SlowQueryInsight[] = [];
+  for (const [fingerprint, group] of groups) {
+    const first = group[0];
+    if (!first) continue;
+    const durations = group.map((item) => item.durationMs).sort((a, b) => a - b);
+    const totalMs = durations.reduce((sum, value) => sum + value, 0);
+    const p95Index = Math.max(0, Math.ceil(durations.length * 0.95) - 1);
+    insights.push({
+      fingerprint,
+      sql: first.sql,
+      connectionId: first.connectionId,
+      dialect: first.dialect,
+      count: group.length,
+      totalMs: Math.round(totalMs * 100) / 100,
+      avgMs: Math.round((totalMs / group.length) * 100) / 100,
+      maxMs: durations[durations.length - 1] ?? 0,
+      p95Ms: durations[p95Index] ?? 0,
+      lastSeen: group.reduce((latest, item) => (item.timestamp > latest ? item.timestamp : latest), first.timestamp),
+      successRate: Math.round((group.filter((item) => item.success).length / group.length) * 1000) / 1000
+    });
+  }
+  return insights
+    .sort((a, b) => b.totalMs - a.totalMs || b.count - a.count)
+    .slice(0, Math.max(1, Math.min(100, limit)));
+}

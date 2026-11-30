@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearSlowQueries, listSlowQueries, recordQuery, redactSqlForMetrics } from '../core/query-metrics';
+import { aggregateSlowQueries, clearSlowQueries, listSlowQueries, recordQuery, redactSqlForMetrics } from '../core/query-metrics';
 import { DatabaseService } from '../service/database/database.service';
 
 describe('query-metrics', () => {
@@ -76,6 +76,24 @@ describe('query-metrics', () => {
     expect(listSlowQueries({ limit: 9999 })).toHaveLength(2);
     expect(listSlowQueries({ minDurationMs: -100 })).toHaveLength(2);
     expect(listSlowQueries()[0]?.durationMs).toBe(5000);
+  });
+
+  it('按脱敏 SQL 聚合归因，给出次数、均值与 p95', () => {
+    for (const [duration, timestamp] of [
+      [100, '2026-01-01T00:00:00.000Z'],
+      [300, '2026-01-01T00:00:01.000Z'],
+      [2000, '2026-01-01T00:00:02.000Z']
+    ] as const) {
+      recordQuery({
+        connectionId: 'agg', dialect: 'mysql', sql: 'SELECT * FROM orders WHERE id = 42', type: 'select',
+        timestamp, durationMs: duration, success: true, rowCount: 1, source: 'editor'
+      });
+    }
+    const result = aggregateSlowQueries('agg');
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      sql: 'SELECT * FROM orders WHERE id = ?', count: 3, maxMs: 2000, avgMs: 800, p95Ms: 2000
+    });
   });
 
   it('表数据 CRUD/DDL 经 executeQuery 时也会进入采样', async () => {

@@ -70,6 +70,16 @@ const routes = [
           needAuth: false
         }
       },
+      {
+        path: 'schema-diff',
+        name: 'database-schema-diff',
+        component: () => import('./components/schema-diff-wizard.vue'),
+        meta: {
+          titleKey: 'schemaDiff.title',
+          icon: 'bi-git',
+          needAuth: false
+        }
+      },
     ]
   }
 ];

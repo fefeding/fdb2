@@ -8,6 +8,9 @@
         </option>
       </select>
       <button class="btn btn-primary" @click="executeQuery">执行 (Ctrl+Enter)</button>
+      <button class="btn btn-secondary" :disabled="!selectedConnectionId || !queryText.trim() || analyzing" @click="analyzePlan">
+        {{ analyzing ? $t('common.processing') : $t('vscodeQuery.analyzePlan') }}
+      </button>
       <button class="btn btn-secondary" @click="formatSQL">{{ $t('common.format') }}</button>
       <button class="btn btn-secondary" @click="showHistory = !showHistory">{{ $t('vscodeQuery.historyCount', { n: history.length }) }}</button>
       <button class="btn btn-secondary" @click="clearQuery">清空</button>
@@ -77,6 +80,8 @@
       </div>
     </div>
 
+    <QueryPlanView v-if="planResult" :result="planResult" class="query-plan-embed" @close="planResult = null" />
+
     <div class="status-bar">
       <div class="status-item">
         <span>{{ selectedConnection?.name || '未选择连接' }}</span>
@@ -93,6 +98,8 @@ import { getVSCodeBridge } from '../bridge';
 import { toast } from '@/utils/toast';
 import { modal } from '@/utils/modal';
 import { exportDataToCSV, exportDataToJSON, formatFileName } from '@/platform/database/utils/export';
+import { vscodeApiRequest } from '@/platform/vscode/rpc';
+import QueryPlanView from '@/platform/database/components/query-plan-view.vue';
 
 const vscode = getVSCodeBridge();
 const { t } = useI18n();
@@ -103,6 +110,8 @@ const queryText = ref('');
 const results = ref<any>(null);
 const loading = ref(false);
 const exporting = ref(false);
+const analyzing = ref(false);
+const planResult = ref<any>(null);
 const queryTextarea = ref<HTMLTextAreaElement | null>(null);
 
 interface QueryHistoryItem {
@@ -167,6 +176,7 @@ onUnmounted(() => disposeMessageListener?.());
 function onConnectionChange() {
   // 切换连接后旧结果不再可信，清空以免误读
   results.value = null;
+  planResult.value = null;
 }
 
 function handleKeydown(e: KeyboardEvent) {
@@ -196,12 +206,47 @@ function executeQuery() {
     return;
   }
   pushHistory(queryText.value.trim());
+  planResult.value = null;
   loading.value = true;
   vscode.postMessage({
     command: 'executeQuery',
     // 后端路由只认 id（宿主也会做 connectionId -> id 归一化，这里保持契约一致）
     data: { id: selectedConnectionId.value, sql: queryText.value }
   });
+}
+
+/** 走通用 apiRequest 桥接拿归一化执行计划 + 索引建议，复用工作台的树形面板 */
+async function analyzePlan() {
+  if (!selectedConnectionId.value) {
+    toast.warning(t('dbTools.selectConnectionFirst'));
+    return;
+  }
+  if (!queryText.value.trim()) {
+    toast.warning(t('explorer.sqlCannotBeEmpty'));
+    return;
+  }
+  analyzing.value = true;
+  planResult.value = null;
+  try {
+    const response = await vscodeApiRequest('/api/database/analyzeQueryPlan', {
+      id: selectedConnectionId.value,
+      sql: queryText.value
+    });
+    if (response?.ret !== 0) {
+      toast.error(response?.msg || t('vscodeQuery.queryError', { msg: '' }));
+      return;
+    }
+    const result = response?.data;
+    if (!result?.supported) {
+      modal.info(result?.reason || t('monitor.explainUnsupported'));
+      return;
+    }
+    planResult.value = result;
+  } catch (error: any) {
+    toast.error(error?.message || String(error));
+  } finally {
+    analyzing.value = false;
+  }
 }
 
 /** 轻量格式化：关键字大写 + 主要子句换行。不引入 SQL parser，避免改变语句语义。 */
@@ -276,6 +321,7 @@ function truncateSql(sql: string) {
 function clearQuery() {
   queryText.value = '';
   results.value = null;
+  planResult.value = null;
 }
 
 function formatCell(cell: any) {
@@ -292,6 +338,13 @@ function formatCell(cell: any) {
   flex-direction: column;
   height: 100vh;
   overflow: hidden;
+}
+
+.query-plan-embed {
+  flex: none;
+  max-height: 45vh;
+  overflow: auto;
+  margin: 0 12px 12px;
 }
 
 .query-toolbar {

@@ -3,6 +3,7 @@
   "extension.description": "Database client & SQL editor for VS Code: MySQL, PostgreSQL, SQLite, SQL Server, MongoDB, Oracle, ClickHouse, CockroachDB and SAP HANA. Browse schemas, run queries, edit table data, export CSV. Free & open source.",
   "viewContainer.dbtool.title": "Database Tool",
   "view.databaseExplorer.name": "Database Connections",
+  "command.openCommandPalette.title": "Open Command Palette",
   "command.openExplorer.title": "Open Database Workbench",
   "command.addConnection.title": "Add Connection",
   "command.refreshConnections.title": "Refresh Connections",

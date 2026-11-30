@@ -26,6 +26,10 @@
             <i class="bi bi-activity"></i>
             <span>{{ t('monitor.title') }}</span>
           </router-link>
+          <router-link to="/database/schema-diff" class="toolbar-nav-link" active-class="active">
+            <i class="bi bi-git"></i>
+            <span>{{ t('schemaDiff.title') }}</span>
+          </router-link>
         </nav>
       </div>
       <div class="toolbar-right">

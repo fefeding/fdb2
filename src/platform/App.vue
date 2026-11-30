@@ -14,11 +14,13 @@
   </div>
 
   <router-view />
+  <CommandPalette />
 </template>
 
 <script lang="ts" setup>
 import { reactive, onMounted, onBeforeUnmount } from 'vue';
 import { useI18n } from 'vue-i18n';
+import CommandPalette from '@/components/command-palette/index.vue';
 
 const { t } = useI18n();
 

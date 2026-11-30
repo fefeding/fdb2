@@ -58,6 +58,7 @@
   "main": "./dist/extension.js",
   "activationEvents": [
     "onView:databaseExplorer",
+    "onCommand:dbtool.openCommandPalette",
     "onCommand:dbtool.openExplorer",
     "onCommand:dbtool.addConnection",
     "onCommand:dbtool.editConnection",
@@ -92,6 +93,12 @@
       ]
     },
     "commands": [
+      {
+        "command": "dbtool.openCommandPalette",
+        "title": "%command.openCommandPalette.title%",
+        "icon": "$(search)",
+        "category": "%dbtool.category%"
+      },
       {
         "command": "dbtool.openExplorer",
         "title": "%command.openExplorer.title%",
@@ -247,6 +254,33 @@
         }
       ]
     },
+    "keybindings": [
+      {
+        "command": "dbtool.openCommandPalette",
+        "key": "ctrl+alt+p",
+        "mac": "cmd+alt+p"
+      },
+      {
+        "command": "dbtool.openExplorer",
+        "key": "ctrl+alt+e",
+        "mac": "cmd+alt+e"
+      },
+      {
+        "command": "dbtool.openQueryPanel",
+        "key": "ctrl+alt+q",
+        "mac": "cmd+alt+q"
+      },
+      {
+        "command": "dbtool.addConnection",
+        "key": "ctrl+alt+n",
+        "mac": "cmd+alt+n"
+      },
+      {
+        "command": "dbtool.refreshConnections",
+        "key": "ctrl+alt+r",
+        "mac": "cmd+alt+r"
+      }
+    ],
     "viewsWelcome": [
       {
         "view": "databaseExplorer",

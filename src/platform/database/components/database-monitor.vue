@@ -6,7 +6,7 @@
         <span>{{ $t('monitor.title') }}</span>
       </div>
       <div class="monitor-controls">
-        <select v-model="selectedConnection" class="connection-select" @change="loadMonitorData">
+        <select v-model="selectedConnection" class="connection-select" @change="onConnectionChange">
           <option value="">{{ $t('monitor.selectConnection') }}</option>
           <option v-for="connection in connections" :key="connection.id" :value="connection.id">
             {{ connection.name }}
@@ -180,6 +180,8 @@
             <small>{{ $t('monitor.slowQueryUnavailable') }}</small>
           </div>
         </div>
+
+        <query-plan-view v-if="analysisResult" :result="analysisResult" @close="analysisResult = null" />
       </div>
 
       <!-- 资源使用详情 -->
@@ -204,6 +206,18 @@
             <div class="resource-label">{{ $t('monitor.storageUsage') }}</div>
             <div class="resource-value">
               <span>{{ resourceDisplay.databaseSize }}</span>
+            </div>
+          </div>
+          <div class="resource-item">
+            <div class="resource-label">{{ $t('monitor.tableCount') }}</div>
+            <div class="resource-value">
+              <span>{{ resourceDisplay.tableCount }}</span>
+            </div>
+          </div>
+          <div class="resource-item">
+            <div class="resource-label">{{ $t('monitor.slowQueryAnalysis') }}</div>
+            <div class="resource-value">
+              <span>{{ resourceDisplay.slowQuerySamples }}</span>
             </div>
           </div>
           <div v-for="item in resourceNotes" :key="item" class="resource-item">
@@ -238,6 +252,7 @@ import type { ConnectionEntity } from '@/typings/database';
 import * as echarts from 'echarts';
 import { chartTheme, onThemeChange } from '../utils/theme';
 import { modal } from '@/utils/modal';
+import QueryPlanView from './query-plan-view.vue';
 
 const { t, te, locale } = useI18n();
 
@@ -260,6 +275,7 @@ const resourceMetrics = ref<any>(null);
 const dbMetrics = ref<DatabaseMetric[]>([]);
 const slowQueryError = ref('');
 const resourceError = ref('');
+const analysisResult = ref<any>(null);
 
 const isRefreshing = ref(false);
 const autoRefresh = ref(true);
@@ -342,7 +358,18 @@ const resourceDisplay = computed(() => {
   const metrics = resourceMetrics.value;
   const active = metrics?.activeConnections;
   const size = metrics?.databaseSizeBytes;
+  const tables = metrics?.tableCount;
+  const slow = metrics?.slowQueries;
   return {
+    tableCount: tables?.supported
+      ? String(tables.value ?? 0)
+      : (tables?.reason || tables?.reasonCode
+        ? t('monitor.metricUnavailable', {
+          name: t('monitor.tableCount'),
+          reason: reasonText(tables.reason, tables.reasonCode)
+        })
+        : '—'),
+    slowQuerySamples: slow?.supported ? String(slow.value?.sampleCount ?? 0) : '—',
     activeConnections: active?.supported
       ? String(active.value ?? 0)
       : (active?.reason || active?.reasonCode
@@ -695,21 +722,26 @@ async function clearSlowQueries() {
   }
 }
 
+async function onConnectionChange() {
+  analysisResult.value = null;
+  await loadMonitorData();
+}
+
 async function analyzeQuery(query: any) {
   const connectionId = String(selectedConnection.value || '');
   if (!connectionId) return;
+  analysisResult.value = null;
   try {
-    const result = unwrapResponse(await databaseService.explainQuery(connectionId, query.sql, query.database));
+    const result = unwrapResponse(await databaseService.analyzeQueryPlan(connectionId, query.sql, query.database));
     if (!result?.supported) {
       await modal.info(result?.reasonCode || result?.reason
         ? reasonText(result.reason, result.reasonCode)
         : t('monitor.explainUnsupported'));
       return;
     }
-    const planText = typeof result.plan === 'string'
-      ? result.plan
-      : JSON.stringify(result.plan, null, 2);
-    await modal.info(`${t('monitor.explainTitle')}\n${result.explainSql || query.sql}\n\n${planText || t('monitor.noMetricData')}`);
+    analysisResult.value = result;
+    await nextTick();
+    document.querySelector('.query-plan-view')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } catch (error: any) {
     modal.error(error.msg || error.message || t('monitor.explainFailed'));
   }

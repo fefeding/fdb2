@@ -8,7 +8,7 @@
  *  - vite 产物是 runtime-only Vue（无运行时模板编译器），根组件必须用 render 函数；
  *  - IIFE 单文件打包下不能用动态 import()，路由组件一律静态导入。
  */
-import { createApp, h, defineComponent } from 'vue';
+import { createApp, h, defineComponent, Fragment } from 'vue';
 import { createRouter, createMemoryHistory, RouterView } from 'vue-router';
 import { createPinia } from 'pinia';
 import piniaPluginPersistedstate from 'pinia-plugin-persistedstate';
@@ -29,6 +29,9 @@ import Dashboard from '@/platform/database/index.vue';
 import SqlQueryEditor from '@/platform/database/components/sql-query-editor.vue';
 import QueryHistory from '@/platform/database/components/query-history.vue';
 import DatabaseMonitor from '@/platform/database/components/database-monitor.vue';
+import SchemaDiffWizard from '@/platform/database/components/schema-diff-wizard.vue';
+import CommandPalette from '@/components/command-palette/index.vue';
+import { commandPalette, openPalette } from '@/components/command-palette';
 import { getVSCodeBridge } from '@/platform/vscode/bridge';
 
 export function mountExplorer(): void {
@@ -43,7 +46,8 @@ export function mountExplorer(): void {
                 { path: 'dashboard', name: 'database-dashboard', component: Dashboard },
                 { path: 'sql-query', name: 'database-sql-query', component: SqlQueryEditor },
                 { path: 'query-history', name: 'database-query-history', component: QueryHistory },
-                { path: 'monitor', name: 'database-monitor', component: DatabaseMonitor }
+                { path: 'monitor', name: 'database-monitor', component: DatabaseMonitor },
+                { path: 'schema-diff', name: 'database-schema-diff', component: SchemaDiffWizard }
             ]
         }
     ];
@@ -56,7 +60,7 @@ export function mountExplorer(): void {
 
     const App = defineComponent({
         name: 'ExplorerRoot',
-        render: () => h(RouterView)
+        render: () => h(Fragment, [h(RouterView), h(CommandPalette)])
     });
 
     const app = createApp(App);
@@ -74,13 +78,19 @@ export function mountExplorer(): void {
     app.use(i18n);
     app.use(toastPlugin);
     app.use(modalPlugin);
+    app.use(commandPalette);
     app.component('Modal', Modal);
     app.component('DataGrid', DataGrid);
 
     // 宿主树选中时导航到对应连接/库/表（query 形式，与桌面端一致）
     window.addEventListener('message', (event) => {
         const m = event.data;
-        if (!m || m.command !== 'navigate' || typeof m.data !== 'object') return;
+        if (!m) return;
+        if (m.command === 'openCommandPalette') {
+            openPalette();
+            return;
+        }
+        if (m.command !== 'navigate' || typeof m.data !== 'object') return;
         router.push({ path: '/database/explorer', query: m.data });
     });
 

@@ -21,6 +21,7 @@ import toastPlugin from '@/components/toast/index';
 import Modal from '@/components/modal/index.vue';
 import DataGrid from '@/components/dataGrid/index.vue';
 import modalPlugin from '@/components/modal/index';
+import { commandPalette } from '@/components/command-palette';
 
 // 桌面端标记：用于加载一套「编辑器深色 + 紧凑」的开发者工具观感（与 VSCode webview 的
 // body.vscode-native-nav 规则同源，互不影响）
@@ -39,6 +40,7 @@ app.use(pinia);
 app.use(i18n);
 app.use(toastPlugin);
 app.use(modalPlugin);
+app.use(commandPalette);
 
 app.component('Modal', Modal)
 app.component('DataGrid', DataGrid)

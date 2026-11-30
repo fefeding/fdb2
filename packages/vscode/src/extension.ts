@@ -99,6 +99,7 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   register('dbtool.addConnection', () => webViewProvider.showConnectionPanel());
+  register('dbtool.openCommandPalette', () => webViewProvider.openCommandPalette());
   register('dbtool.rate', () => openRatingPage());
 
   register('dbtool.editConnection', async (item?: any) => {

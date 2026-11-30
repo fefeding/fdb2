@@ -13,12 +13,12 @@ import {
   quoteIdentifier
 } from './dialect';
 import {
-  FilterNode,
+  type FilterNode,
   parseFilters,
   parseFilterJson,
   alwaysTrue
 } from './filter-dsl';
-import { parseColumnSpec, ParsedColumn } from './column-spec';
+import { parseColumnSpec, type ParsedColumn } from './column-spec';
 import {
   SqlBuilder,
   buildSelect,
@@ -28,7 +28,7 @@ import {
   buildDelete,
   parseSorts,
   classifySql,
-  ColumnMeta
+  type ColumnMeta
 } from './query-builder';
 import { AppError } from './errors';
 import { gateWrite, audit } from './guard';
@@ -36,6 +36,7 @@ import { loadConfig, updateConfig, getConfig, dataDir, readAudit } from './confi
 import { getDataPath } from '../utils/data-dir';
 import * as fs from 'fs';
 import * as path from 'path';
+import ExcelJS from 'exceljs';
 
 export interface ApiCtx {
   conn?: string | null;
@@ -793,6 +794,20 @@ export class DbToolApi {
 
   // ============ 导入导出 ============
 
+  /** ExcelJS 单元格值归一：公式取结果、富文本取纯文本、日期取 ISO 串 */
+  private excelCellValue(value: any): any {
+    if (value === null || value === undefined) return null;
+    if (value instanceof Date) return value.toISOString();
+    if (typeof value === 'object') {
+      const cell = value as any;
+      if (cell.result !== undefined) return cell.result;
+      if (cell.richText) return cell.richText.map((part: any) => part.text).join('');
+      if (cell.text !== undefined) return cell.text;
+      return String(cell);
+    }
+    return value;
+  }
+
   async exportRowsFile(
     ref: string | null | undefined,
     database: string,
@@ -830,8 +845,15 @@ export class DbToolApi {
         lines.push(`INSERT INTO ${quoteIdentifier(conn.type, table)} (${colNames.map((c) => quoteIdentifier(conn.type, c)).join(', ')}) VALUES (${vals});`);
       }
       fs.writeFileSync(abs, lines.join('\n'), 'utf8');
+    } else if (fmt === 'xlsx') {
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet(table.slice(0, 31) || 'Sheet1');
+      const colNames = columns.map((c) => c.name);
+      sheet.addRow(colNames);
+      for (const row of rows) sheet.addRow(colNames.map((name) => row[name] ?? null));
+      await workbook.xlsx.writeFile(abs);
     } else {
-      throw new AppError('PARAM_ERROR', `不支持的导出格式 ${format}，支持 json/csv/sql`, { hint: 'xlsx 暂不支持，请用 json/csv' });
+      throw new AppError('PARAM_ERROR', `不支持的导出格式 ${format}，支持 json/csv/sql/xlsx`);
     }
     audit({ action: 'export.rows', conn: conn.name, database, table, sql: q.sql, params: q.params.length ? q.params : null, rows: rows.length, ok: true });
     return { conn: conn.name, database, table, format: fmt, path: abs, rowCount: rows.length };
@@ -871,8 +893,26 @@ export class DbToolApi {
       if (!Array.isArray(rows)) rows = [rows];
     } else if (fmt === 'csv') {
       rows = parseCsv(fs.readFileSync(file, 'utf8'));
+    } else if (fmt === 'xlsx') {
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.readFile(file);
+      const sheet = workbook.worksheets[0];
+      if (!sheet) throw new AppError('PARAM_ERROR', 'xlsx 文件没有工作表');
+      const headers: string[] = [];
+      sheet.getRow(1).eachCell({ includeEmpty: false }, (cell, col) => {
+        headers[col - 1] = String(this.excelCellValue(cell.value) ?? '').trim();
+      });
+      rows = [];
+      sheet.eachRow((row, rowNumber) => {
+        if (rowNumber === 1) return;
+        const record: Record<string, any> = {};
+        headers.forEach((header, index) => {
+          if (header) record[header] = this.excelCellValue(row.getCell(index + 1).value);
+        });
+        rows.push(record);
+      });
     } else {
-      throw new AppError('PARAM_ERROR', `不支持的导入格式 ${fmt}，支持 csv/json`);
+      throw new AppError('PARAM_ERROR', `不支持的导入格式 ${fmt}，支持 csv/json/xlsx`);
     }
     if (opts.limit) rows = rows.slice(0, Math.floor(opts.limit));
 
@@ -1152,7 +1192,7 @@ function parseCsv(content: string): any[] {
     out.push(cur);
     return out.map((s) => s.trim());
   };
-  const headers = parseLine(lines[0]);
+  const headers = parseLine(lines[0] || '');
   const result: any[] = [];
   for (const l of lines.slice(1)) {
     const cells = parseLine(l);

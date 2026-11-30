@@ -119,6 +119,17 @@ export class WebViewProvider {
     }
   }
 
+  /** 宿主命令触发 webview 内的命令面板；只发给 explorer 面板，避免 QueryPanel 等静默丢弃 */
+  openCommandPalette(): void {
+    for (const panel of this.panels.values()) {
+      if (!panel.viewType.startsWith('dbtool.explorer.')) continue;
+      panel.reveal();
+      panel.webview.postMessage({ command: 'openCommandPalette' }).then(undefined, () => undefined);
+      return;
+    }
+    this.showExplorerPanel();
+  }
+
   /**
    * 打开完整工作台面板（复用桌面端 platform/database 视图）。
    * query 形如 { connectionId?, database?, table? }，与桌面端路由 query 一致。
