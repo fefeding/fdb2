@@ -499,7 +499,8 @@ export abstract class BaseDatabaseService {
       for (const row of data) {
         worksheet.addRow(row ?? {});
       }
-      worksheet.commit();
+      // ExcelJS 流式工作表一旦 commit 就会把内部 _rows 置空并禁止继续 addRow，
+      // 因此不能在每批结束时提交；统一由下方 workbook.commit() 一次性写出。
       written += data.length;
       offset += batchSize;
       this.reportExportProgress(options, data.length, `${this.getDatabaseType()}导出Excel进度: ${tableName} - 已处理 ${written} 行`, 'scanning', true);

@@ -146,4 +146,26 @@ describe('exportTableDataToExcel', () => {
     expect(fs.existsSync(file)).toBe(true);
     expect(file.endsWith('.xlsx')).toBe(true);
   });
+
+  it('多批次导出（超过一批）不会因提前 commit 而失败', async () => {
+    const service = new MySQLService();
+    vi.spyOn(service, 'getColumns').mockResolvedValue([column('id', 'int')]);
+    let calls = 0;
+    const dataSource: any = {
+      query: vi.fn(async () => {
+        calls += 1;
+        if (calls === 1) return Array.from({ length: 10000 }, (_, i) => ({ id: i }));
+        if (calls === 2) return [{ id: 10000 }, { id: 10001 }];
+        return [];
+      })
+    };
+
+    const file = await service.exportTableDataToExcel(dataSource, 'demo', 'users', { path: exportDir });
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.readFile(file);
+    const sheet = workbook.getWorksheet('users');
+
+    expect(calls).toBe(3);
+    expect(sheet?.rowCount).toBe(10003); // 10000 + 2 行数据 + 1 行表头
+  });
 });
