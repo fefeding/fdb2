@@ -143,17 +143,20 @@ export function decodeSheet(sheet: xlsx.WorkSheet) {
  * @param sheetName 工作表名（默认 'Sheet1'）
  */
 export async function exportToExcel(
-    data: Array<any>,
-    headers: Record<string, string> = {},
+    data: Array<any> | null | undefined,
+    headers: Record<string, string> | null | undefined = {},
     sheetName = 'Sheet1'
   ) {
+    const rows = Array.isArray(data) ? data : [];
+    const safeHeaders = headers && typeof headers === 'object' ? headers : {};
+
     // 1. 创建工作簿和工作表
     const workbook = new ExcelJS.Workbook();
     const worksheet = workbook.addWorksheet(sheetName);
   
     // 2. 准备表头和数据行
-    const headerKeys = Object.keys(headers);
-    const headerLabels = Object.values(headers);
+    const headerKeys = Object.keys(safeHeaders);
+    const headerLabels = Object.values(safeHeaders);
   
     // 3. 添加表头（并设置样式）
     const headerRow = worksheet.addRow(headerLabels);
@@ -171,8 +174,8 @@ export async function exportToExcel(
     headerRow.alignment = { horizontal: 'center' }; // 居中
   
     // 5. 添加数据行
-    data.forEach(row => {
-      const rowData = headerKeys.map(key => row[key] ?? '');
+    rows.forEach(row => {
+      const rowData = headerKeys.map(key => row?.[key] ?? '');
       const r = worksheet.addRow(rowData);
       // 如果是图片，则插入图片
       for(const key in rowData) {
@@ -208,7 +211,7 @@ export async function exportToExcel(
   
     // 6. 自动调整列宽
     worksheet.columns.forEach(column => {
-      if(column.values) {        
+      if(Array.isArray(column.values)) {
             let maxW = 20;
             column.values.map(v => {
                 const w = String(v)?.length || 1;

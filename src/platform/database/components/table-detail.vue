@@ -57,7 +57,7 @@
           <i class="bi bi-plus-lg"></i> {{ isDocDb ? $t('tableDetail.insertDocument') : $t('tableDetail.insertData') }}
         </button>
         <div class="btn-group">
-          <button class="btn btn-info btn-sm dropdown-toggle" data-bs-toggle="dropdown" :disabled="exporting">
+          <button ref="exportDropdownToggle" class="btn btn-info btn-sm dropdown-toggle" data-bs-toggle="dropdown" :disabled="exporting">
             <span v-if="exporting" class="spinner-border spinner-border-sm me-1" role="status"></span>
             <i v-else class="bi bi-download"></i>
             {{ exporting ? $t('common.exporting') : $t('tableDetail.exportMenu') }}
@@ -384,6 +384,7 @@
 
 <script lang="ts" setup>
 import { ref, computed, watch, onMounted, nextTick } from 'vue';
+import * as bootstrap from 'bootstrap';
 import type { ConnectionEntity, TableEntity } from '@/typings/database';
 import { useI18n } from 'vue-i18n';
 import { DatabaseService } from '@/service/database';
@@ -467,6 +468,7 @@ const { exporting, processedRows, elapsedSeconds, phase, run: runExport } = useE
 
 // 引用
 const tableDataGridRef = ref();
+const exportDropdownToggle = ref<HTMLButtonElement | null>(null);
 
 // 响应式数据
 const activeTab = ref('data');
@@ -897,7 +899,13 @@ function formatValueForSQL(value: any, type: string): string {
 
 
 
+function closeExportDropdown() {
+  const toggle = exportDropdownToggle.value;
+  if (toggle) bootstrap.Dropdown.getOrCreateInstance(toggle).hide();
+}
+
 async function exportTableData(format: 'csv' | 'json' | 'excel') {
+  closeExportDropdown();
   const outcome = await runExport(async ({ jobId }) => {
     try {
       if (!props.connection || !props.database || !props.table?.name) {
@@ -961,6 +969,7 @@ async function exportTableData(format: 'csv' | 'json' | 'excel') {
 }
 
 async function exportTableStructure() {
+  closeExportDropdown();
   try {
     // 构建CREATE TABLE语句
     let createTableSQL = `CREATE TABLE ${props.table?.name} (
@@ -1025,6 +1034,7 @@ async function exportTableStructure() {
 }
 
 async function exportTableDataSQL() {
+  closeExportDropdown();
   const outcome = await runExport(async ({ jobId }) => {
     try {
       if (!props.connection || !props.database || !props.table?.name) {

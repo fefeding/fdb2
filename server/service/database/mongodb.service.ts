@@ -613,7 +613,7 @@ export class MongoDBService extends BaseDatabaseService {
    */
   async exportTableDataToExcel(dataSource: DataSource, databaseName: string, tableName: string, options?: any): Promise<string> {
     try {
-      const exportPath = options?.path || getDataPath('exports');
+      const exportPath = typeof options?.path === 'string' && options.path ? options.path : getDataPath('exports');
       if (!fs.existsSync(exportPath)) {
         fs.mkdirSync(exportPath, { recursive: true });
       }
@@ -622,8 +622,11 @@ export class MongoDBService extends BaseDatabaseService {
       const exportFile = path.join(exportPath, `${tableName}_data_${timestamp}.xlsx`);
 
       const db = this.nativeDb(dataSource, databaseName);
-      const columns = await this.getColumns(dataSource, databaseName, tableName);
-      const columnNames = columns.map(column => column.name);
+      const rawColumns = await this.getColumns(dataSource, databaseName, tableName);
+      const columns = Array.isArray(rawColumns) ? rawColumns : [];
+      const columnNames = columns
+        .map(column => column?.name)
+        .filter((name): name is string => typeof name === 'string' && name.length > 0);
 
       const ExcelJS = require('exceljs');
       const workbook = new ExcelJS.Workbook();
@@ -636,7 +639,8 @@ export class MongoDBService extends BaseDatabaseService {
 
       let processed = 0;
       await this.forEachCursorBatch(db.collection(tableName).find().batchSize(1000), 1000, async (docs) => {
-        docs.forEach(doc => {
+        for (const doc of Array.isArray(docs) ? docs : []) {
+          if (!doc) continue;
           const flatDoc: any = {};
           columnNames.forEach(column => {
             const value = doc[column];
@@ -647,8 +651,8 @@ export class MongoDBService extends BaseDatabaseService {
             }
           });
           worksheet.addRow(flatDoc);
-        });
-        processed += docs.length;
+        }
+        processed += Array.isArray(docs) ? docs.length : 0;
         this.reportExportProgress(options, processed, `MongoDB导出Excel进度: ${tableName} - 已处理 ${processed} 行`);
       });
 

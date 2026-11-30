@@ -136,4 +136,14 @@ describe('exportTableDataToExcel', () => {
       .rejects.toThrow('cursor failed');
     expect(close).toHaveBeenCalledTimes(1);
   });
+
+  it('列信息或批次数据为 null 时导出不会抛异常', async () => {
+    const service = new MySQLService();
+    vi.spyOn(service, 'getColumns').mockResolvedValue(null as any);
+    const dataSource: any = { query: vi.fn(async () => null) };
+
+    const file = await service.exportTableDataToExcel(dataSource, 'demo', 'users', { path: exportDir });
+    expect(fs.existsSync(file)).toBe(true);
+    expect(file.endsWith('.xlsx')).toBe(true);
+  });
 });

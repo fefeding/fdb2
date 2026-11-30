@@ -464,7 +464,7 @@ export abstract class BaseDatabaseService {
     options: any,
     fetchBatch: (offset: number, batchSize: number) => Promise<any[]>
   ): Promise<string> {
-    const exportPath = options?.path || getDataPath('exports');
+    const exportPath = typeof options?.path === 'string' && options.path ? options.path : getDataPath('exports');
     if (!fs.existsSync(exportPath)) {
       fs.mkdirSync(exportPath, { recursive: true });
     }
@@ -472,8 +472,11 @@ export abstract class BaseDatabaseService {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const exportFile = path.join(exportPath, `${tableName}_data_${timestamp}.xlsx`);
 
-    const columns = await this.getColumns(dataSource, databaseName, tableName);
-    const columnNames = columns.map((column) => column.name);
+    const rawColumns = await this.getColumns(dataSource, databaseName, tableName);
+    const columns = Array.isArray(rawColumns) ? rawColumns : [];
+    const columnNames = columns
+      .map((column) => column?.name)
+      .filter((name): name is string => typeof name === 'string' && name.length > 0);
 
     const ExcelJS = require('exceljs');
     const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
@@ -490,11 +493,11 @@ export abstract class BaseDatabaseService {
 
     while (true) {
       const data = await fetchBatch(offset, batchSize);
-      if (!data || data.length === 0) {
+      if (!Array.isArray(data) || data.length === 0) {
         break;
       }
       for (const row of data) {
-        worksheet.addRow(row);
+        worksheet.addRow(row ?? {});
       }
       worksheet.commit();
       written += data.length;

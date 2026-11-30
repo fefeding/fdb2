@@ -8,7 +8,7 @@ export async function exportDataToExcel(
   headers: Record<string, string> = {},
   filename: string = 'export.xlsx'
 ) {
-  if (data.length === 0) {
+  if (!Array.isArray(data) || data.length === 0) {
     console.warn('没有数据可导出');
     return;
   }
@@ -31,7 +31,7 @@ export async function exportDataToCSV(
   headers: Record<string, string> = {},
   filename: string = 'export.csv'
 ) {
-  if (data.length === 0) {
+  if (!Array.isArray(data) || data.length === 0) {
     console.warn('没有数据可导出');
     return;
   }
@@ -76,7 +76,7 @@ export async function exportDataToJSON(
   data: Array<any>,
   filename: string = 'export.json'
 ) {
-  if (data.length === 0) {
+  if (!Array.isArray(data) || data.length === 0) {
     console.warn('没有数据可导出');
     return;
   }
@@ -95,7 +95,7 @@ export async function exportDataToSQL(
   headers: Record<string, string> = {},
   filename: string = 'export.sql'
 ) {
-  if (data.length === 0) {
+  if (!Array.isArray(data) || data.length === 0) {
     console.warn('没有数据可导出');
     return;
   }
