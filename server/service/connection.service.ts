@@ -229,8 +229,18 @@ export class ConnectionService {
     // ServiceName（如 freepdb1）是固定的、不随 schema 变。若用 schema 名覆盖 database，
     // 会拼出 host:port/FDB2_TEST 并报 NJS-518 "Service ... is not registered"。
     // SAP HANA 同理：database 是 schema 名，连接串由 host/port 决定。
+    // SQLite 的 database 是数据库文件路径，而 getDatabases() 固定返回 'main'；
+    // 若用 'main' 覆盖路径，会打开进程工作目录下的同名野文件，导致表列表为空/报错。
     const dbType = String(connectionConfig.type || '').toLowerCase();
-    const databaseIsSchema = dbType === 'oracle' || dbType === 'sap' || dbType === 'sap hana' || dbType === 'saphana' || dbType === 'hana';
+    const databaseIsSchema =
+      dbType === 'oracle' ||
+      dbType === 'sap' ||
+      dbType === 'sap hana' ||
+      dbType === 'saphana' ||
+      dbType === 'hana' ||
+      dbType === 'sqlite' ||
+      dbType === 'better-sqlite3' ||
+      dbType === 'bettersqlite3';
     const updatedConnectionConfig: ConnectionEntity = {
       ...connectionConfig,
       database: database && !databaseIsSchema ? database : connectionConfig.database

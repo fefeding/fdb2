@@ -18,28 +18,40 @@ type SqliteDatabaseCtor = new (database: string, options?: any) => any;
 
 let resolved: SqliteDatabaseCtor | undefined;
 
+function tryNodeSqlite(): SqliteDatabaseCtor | undefined {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const nodeSqlite = require('node:sqlite');
+    if (typeof nodeSqlite?.DatabaseSync !== 'function') return undefined;
+    return createNodeSqliteDriver(nodeSqlite.DatabaseSync);
+  } catch {
+    return undefined;
+  }
+}
+
 /** 返回可直接传给 TypeORM `driver` 选项的构造函数。 */
 export function getSqliteDriver(): SqliteDatabaseCtor {
   if (resolved) return resolved;
+
+  // VSCode 扩展宿主（prelude.ts 打标）优先用宿主内置的 node:sqlite，
+  // 连 require('better-sqlite3') 都不尝试，避免 NODE_MODULE_VERSION 报错出现在日志/界面。
+  if (process.env.DB_TOOL_SQLITE_PREFER_NODE === '1') {
+    resolved = tryNodeSqlite();
+    if (resolved) return resolved;
+  }
 
   try {
     resolved = require('better-sqlite3') as SqliteDatabaseCtor;
     return resolved;
   } catch (nativeError: any) {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const nodeSqlite = require('node:sqlite');
-      if (typeof nodeSqlite?.DatabaseSync !== 'function') throw new Error('node:sqlite.DatabaseSync 不可用');
-      console.warn(
-        `[fdb2] better-sqlite3 不可用（${nativeError?.message || nativeError}），` +
-          'SQLite 改用 Node 内置 node:sqlite 驱动。'
-      );
-      resolved = createNodeSqliteDriver(nodeSqlite.DatabaseSync);
+    const nodeDriver = tryNodeSqlite();
+    if (nodeDriver) {
+      console.warn('[fdb2] better-sqlite3 加载失败，SQLite 改用 Node 内置 node:sqlite 驱动。');
+      resolved = nodeDriver;
       return resolved;
-    } catch (fallbackError: any) {
-      // 两条路都走不通时保留原始错误：它对用户更有诊断价值
-      throw nativeError;
     }
+    // 两条路都走不通时保留原始错误：它对用户更有诊断价值
+    throw nativeError;
   }
 }
 

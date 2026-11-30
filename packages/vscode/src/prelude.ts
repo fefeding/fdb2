@@ -24,4 +24,9 @@ if (!process.env.DB_TOOL_DATA_DIR) {
   process.env.DB_TOOL_DATA_DIR = resolveDataDir();
 }
 
+// 扩展宿主里的 Node ABI 与开发/构建环境常常不同（例如宿主 ABI 148 vs 本地编译的 137），
+// 原生 better-sqlite3 的 .node 绑定会直接加载失败。标记后 server 层会优先用宿主自带的
+// node:sqlite，彻底避免在 VSCode 宿主里触发那条 NODE_MODULE_VERSION 报错。
+process.env.DB_TOOL_SQLITE_PREFER_NODE = '1';
+
 export {};
