@@ -39,14 +39,22 @@
       </div>
     </div>
 
+    <div class="query-tabs">
+      <div
+        v-for="tab in tabs"
+        :key="tab.id"
+        class="query-tab"
+        :class="{ active: tab.id === activeTabId }"
+        @click="switchTab(tab.id)"
+      >
+        <span>{{ tab.title }}</span>
+        <button v-if="tabs.length > 1" class="tab-close" @click.stop="closeTab(tab.id)" :title="$t('common.delete')">×</button>
+      </div>
+      <button class="tab-add" @click="addTab" :title="$t('sqlQueryEditor.newQueryTab')">+</button>
+    </div>
+
     <div class="query-editor">
-      <textarea
-        ref="queryTextarea"
-        v-model="queryText"
-        class="query-textarea"
-        placeholder="在此输入 SQL 查询语句...&#10;&#10;例如: SELECT * FROM users LIMIT 100"
-        @keydown="handleKeydown"
-      ></textarea>
+      <div ref="editorHost" class="query-editor-host"></div>
     </div>
 
     <div class="query-results">
@@ -94,10 +102,22 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { EditorState } from '@codemirror/state';
+import {
+  EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightActiveLine,
+  drawSelection, placeholder, highlightSpecialChars
+} from '@codemirror/view';
+import { defaultKeymap, history as cmHistory, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { sql as sqlExtension } from '@codemirror/lang-sql';
+import { oneDark } from '@codemirror/theme-one-dark';
+import { syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language';
 import { getVSCodeBridge } from '../bridge';
 import { toast } from '@/utils/toast';
 import { modal } from '@/utils/modal';
 import { exportDataToCSV, exportDataToJSON, formatFileName } from '@/platform/database/utils/export';
+import { clipboardKeymap } from '@/platform/database/utils/cm-clipboard';
+import { resolveSqlDialect, formatSqlByParser } from '@/platform/database/utils/sql-format';
+import { DatabaseService } from '@/service/database';
 import { vscodeApiRequest } from '@/platform/vscode/rpc';
 import QueryPlanView from '@/platform/database/components/query-plan-view.vue';
 
@@ -106,13 +126,25 @@ const { t } = useI18n();
 
 const connections = ref<any[]>([]);
 const selectedConnectionId = ref('');
-const queryText = ref('');
 const results = ref<any>(null);
 const loading = ref(false);
 const exporting = ref(false);
 const analyzing = ref(false);
 const planResult = ref<any>(null);
-const queryTextarea = ref<HTMLTextAreaElement | null>(null);
+
+interface QueryTab {
+  id: string;
+  title: string;
+  sql: string;
+}
+let tabSeq = 1;
+const tabs = ref<QueryTab[]>([{ id: '1', title: '查询 1', sql: '' }]);
+const activeTabId = ref('1');
+const activeTab = computed(() => tabs.value.find((tab) => tab.id === activeTabId.value) || tabs.value[0]);
+const queryText = computed({
+  get: () => activeTab.value?.sql || '',
+  set: (value: string) => { if (activeTab.value) activeTab.value.sql = value; }
+});
 
 interface QueryHistoryItem {
   id: number;
@@ -126,6 +158,17 @@ const showHistory = ref(false);
 const exportFormat = ref<'csv' | 'json'>('csv');
 
 const selectedConnection = computed(() => connections.value.find((c) => c.id === selectedConnectionId.value));
+const currentDbType = computed(() => String(selectedConnection.value?.type || ''));
+
+const databaseService = new DatabaseService();
+const editorHost = ref<HTMLDivElement | null>(null);
+let editorView: EditorView | null = null;
+let editorMetaKey = '';
+let appliedSchema: Record<string, string[]> | null = null;
+const selectedDatabase = ref('');
+const sqlSchema = ref<Record<string, string[]>>({});
+const schemaCache = new Map<string, Record<string, string[]>>();
+const databaseCache = new Map<string, string>();
 
 function loadHistory() {
   const saved = vscode.getState()?.queryHistory;
@@ -159,8 +202,12 @@ onMounted(() => {
   disposeMessageListener = vscode.onMessage((message: any) => {
     if (message.command === 'connections') {
       connections.value = message.data || [];
+      if (selectedConnectionId.value) void loadSchema();
     } else if (message.command === 'selectConnection') {
       selectedConnectionId.value = message.data?.id || '';
+      const incomingDb = message.data?.database || message.data?.databaseName || message.data?.dbName || message.data?.db || message.data?.defaultDatabase;
+      if (typeof incomingDb === 'string' && incomingDb.trim()) selectedDatabase.value = incomingDb.trim();
+      void loadSchema();
     } else if (message.command === 'queryResult') {
       results.value = message.data;
       loading.value = false;
@@ -169,30 +216,235 @@ onMounted(() => {
       toast.error(t('vscodeQuery.queryError', { msg: message.data }));
     }
   });
+  nextTick(() => {
+    initEditor();
+    void loadSchema();
+  });
 });
 
-onUnmounted(() => disposeMessageListener?.());
+onUnmounted(() => {
+  disposeMessageListener?.();
+  editorView?.destroy();
+  editorView = null;
+});
 
 function onConnectionChange() {
   // 切换连接后旧结果不再可信，清空以免误读
   results.value = null;
   planResult.value = null;
+  selectedDatabase.value = '';
+  void loadSchema();
 }
 
-function handleKeydown(e: KeyboardEvent) {
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-    e.preventDefault();
-    executeQuery();
+function getEditorMetaKey() {
+  return `${selectedConnectionId.value}::${selectedDatabase.value}::${currentDbType.value}`;
+}
+
+function buildEditorExtensions() {
+  return [
+    lineNumbers(),
+    highlightActiveLineGutter(),
+    highlightActiveLine(),
+    highlightSpecialChars(),
+    cmHistory(),
+    drawSelection(),
+    syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+    placeholder('在此输入 SQL 查询语句...\n\n例如: SELECT * FROM users LIMIT 100'),
+    sqlExtension({
+      dialect: resolveSqlDialect(currentDbType.value),
+      schema: sqlSchema.value,
+      upperCaseKeywords: true
+    }),
+    oneDark,
+    EditorView.lineWrapping,
+    clipboardKeymap,
+    keymap.of([
+      { key: 'Mod-Enter', preventDefault: true, run: () => { executeQuery(); return true; } },
+      indentWithTab,
+      ...defaultKeymap,
+      ...historyKeymap
+    ]),
+    EditorView.updateListener.of((update) => {
+      if (update.docChanged) queryText.value = update.state.doc.toString();
+    })
+  ];
+}
+
+function initEditor() {
+  if (!editorHost.value) return;
+  editorView?.destroy();
+  editorView = new EditorView({
+    state: EditorState.create({ doc: queryText.value, extensions: buildEditorExtensions() }),
+    parent: editorHost.value
+  });
+  editorMetaKey = getEditorMetaKey();
+  appliedSchema = sqlSchema.value;
+}
+
+function rebuildEditor() {
+  if (!editorHost.value) return;
+  const doc = editorView?.state.doc.toString() ?? queryText.value;
+  const anchor = Math.min(editorView?.state.selection.main.anchor ?? doc.length, doc.length);
+  const head = Math.min(editorView?.state.selection.main.head ?? doc.length, doc.length);
+  editorView?.destroy();
+  editorView = new EditorView({
+    state: EditorState.create({ doc, extensions: buildEditorExtensions() }),
+    parent: editorHost.value
+  });
+  if (anchor !== head || anchor !== 0) editorView.dispatch({ selection: { anchor, head } });
+  editorMetaKey = getEditorMetaKey();
+  appliedSchema = sqlSchema.value;
+}
+
+function syncEditorFromQuery() {
+  if (!editorView) return;
+  const doc = queryText.value;
+  if (editorView.state.doc.toString() !== doc) {
+    editorView.dispatch({ changes: { from: 0, to: editorView.state.doc.length, insert: doc } });
   }
-  if (e.key === 'Tab') {
-    e.preventDefault();
-    const ta = queryTextarea.value;
-    if (ta) {
-      const start = ta.selectionStart;
-      const end = ta.selectionEnd;
-      queryText.value = queryText.value.substring(0, start) + '  ' + queryText.value.substring(end);
-      ta.selectionStart = ta.selectionEnd = start + 2;
+}
+
+function refreshEditorSchema() {
+  if (!editorView) return;
+  if (editorMetaKey === getEditorMetaKey() && appliedSchema === sqlSchema.value) return;
+  rebuildEditor();
+}
+
+function resolveDatabaseNameFromConnection(conn: any): string {
+  const candidates = [
+    selectedDatabase.value,
+    conn?.database,
+    conn?.databaseName,
+    conn?.defaultDatabase,
+    conn?.dbName,
+    conn?.db,
+    conn?.config?.database,
+    conn?.config?.databaseName
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+  }
+  return '';
+}
+
+async function resolveSelectedDatabase(connId: string): Promise<string> {
+  const current = selectedDatabase.value.trim();
+  if (current) return current;
+  if (databaseCache.has(connId)) {
+    const cached = databaseCache.get(connId) || '';
+    selectedDatabase.value = cached;
+    return cached;
+  }
+  const fromConnection = resolveDatabaseNameFromConnection(selectedConnection.value);
+  if (fromConnection) {
+    selectedDatabase.value = fromConnection;
+    databaseCache.set(connId, fromConnection);
+    return fromConnection;
+  }
+  try {
+    const response: any = await databaseService.getDatabases(connId);
+    if (String(selectedConnectionId.value) !== connId) return '';
+    if (response?.ret && response.ret !== 0) return '';
+    const data = response?.data ?? response;
+    const list = data?.databases ?? data?.list ?? (Array.isArray(data) ? data : []);
+    const first = (Array.isArray(list) ? list : []).find((item: any) => {
+      const name = typeof item === 'string' ? item : item?.name;
+      return typeof name === 'string' && !!name.trim();
+    });
+    const name = typeof first === 'string' ? first : first?.name;
+    if (typeof name === 'string' && name.trim()) {
+      selectedDatabase.value = name.trim();
+      databaseCache.set(connId, name.trim());
+      return selectedDatabase.value;
     }
+  } catch (error) {
+    console.warn('加载数据库列表失败:', error);
+  }
+  return '';
+}
+
+/** 按当前连接/库拉取表与列用于补全；拿不到库名时退化为仅方言关键字补全。 */
+async function loadSchema() {
+  const connId = String(selectedConnectionId.value || '');
+  if (!connId) {
+    selectedDatabase.value = '';
+    sqlSchema.value = {};
+    refreshEditorSchema();
+    return;
+  }
+  const db = await resolveSelectedDatabase(connId);
+  if (String(selectedConnectionId.value) !== connId) return;
+  if (!db) {
+    sqlSchema.value = {};
+    refreshEditorSchema();
+    return;
+  }
+  const key = `${connId}::${db}`;
+  if (schemaCache.has(key)) {
+    sqlSchema.value = schemaCache.get(key) || {};
+    refreshEditorSchema();
+    return;
+  }
+  try {
+    const info: any = await databaseService.getDatabaseInfo(connId, db);
+    if (String(selectedConnectionId.value) !== connId) return;
+    if (info?.ret && info.ret !== 0) throw new Error(info.msg || '获取数据库信息失败');
+    const tables = info?.data?.tables ?? info?.tables ?? [];
+    const schema: Record<string, string[]> = {};
+    for (const item of (Array.isArray(tables) ? tables : []).slice(0, 30)) {
+      const name = typeof item === 'string' ? item : item?.name;
+      if (typeof name !== 'string' || !name.trim()) continue;
+      const table = name.trim();
+      try {
+        const detail: any = await databaseService.getTableInfo(connId, db, table);
+        if (detail?.ret && detail.ret !== 0) throw new Error(detail.msg || '获取表信息失败');
+        const columns = detail?.data?.columns ?? detail?.columns ?? [];
+        schema[table] = Array.isArray(columns)
+          ? columns
+              .map((col: any) => (typeof col === 'string' ? col : col?.name))
+              .filter((col: any): col is string => typeof col === 'string' && !!col.trim())
+          : [];
+      } catch {
+        schema[table] = [];
+      }
+    }
+    if (String(selectedConnectionId.value) !== connId) return;
+    schemaCache.set(key, schema);
+    sqlSchema.value = schema;
+    refreshEditorSchema();
+  } catch (error) {
+    console.warn('加载 SQL 补全元数据失败:', error);
+  }
+}
+
+function addTab() {
+  tabSeq += 1;
+  const id = String(tabSeq);
+  tabs.value.push({ id, title: `查询 ${tabSeq}`, sql: '' });
+  activeTabId.value = id;
+  nextTick(() => {
+    syncEditorFromQuery();
+    editorView?.focus();
+  });
+}
+
+function switchTab(id: string) {
+  if (id === activeTabId.value) return;
+  activeTabId.value = id;
+  nextTick(() => {
+    syncEditorFromQuery();
+    editorView?.focus();
+  });
+}
+
+function closeTab(id: string) {
+  if (tabs.value.length <= 1) return;
+  const index = tabs.value.findIndex((tab) => tab.id === id);
+  if (index < 0) return;
+  tabs.value.splice(index, 1);
+  if (activeTabId.value === id) {
+    activeTabId.value = tabs.value[Math.max(0, index - 1)]?.id || tabs.value[0]?.id || '1';
+    nextTick(() => syncEditorFromQuery());
   }
 }
 
@@ -249,19 +501,12 @@ async function analyzePlan() {
   }
 }
 
-/** 轻量格式化：关键字大写 + 主要子句换行。不引入 SQL parser，避免改变语句语义。 */
+/** 基于 Lezer 解析树格式化当前活动标签的 SQL，复用桌面端解析器。 */
 function formatSQL() {
-  const keywords = ['SELECT', 'FROM', 'WHERE', 'GROUP BY', 'ORDER BY', 'HAVING', 'LIMIT', 'OFFSET', 'INSERT INTO', 'VALUES', 'UPDATE', 'SET', 'DELETE FROM', 'JOIN', 'LEFT JOIN', 'RIGHT JOIN', 'INNER JOIN', 'ON', 'AND', 'OR'];
-  let sql = queryText.value.trim();
-  if (!sql) return;
-  for (const kw of keywords) {
-    sql = sql.replace(new RegExp(`\\b${kw}\\b`, 'gi'), kw);
-  }
-  // 长短语在前，避免 JOIN 先把 LEFT JOIN 拆开
-  for (const kw of ['GROUP BY', 'ORDER BY', 'LEFT JOIN', 'RIGHT JOIN', 'INNER JOIN', 'FROM', 'WHERE', 'HAVING', 'LIMIT', 'OFFSET', 'JOIN']) {
-    sql = sql.replace(new RegExp(`\\s+${kw}\\b`, 'g'), `\n${kw}`);
-  }
-  queryText.value = sql;
+  const formatted = formatSqlByParser(queryText.value, currentDbType.value);
+  if (!formatted) return;
+  queryText.value = formatted;
+  syncEditorFromQuery();
 }
 
 async function exportResult() {
@@ -291,9 +536,15 @@ async function exportResult() {
 
 function loadFromHistory(item: QueryHistoryItem) {
   queryText.value = item.sql;
+  const previousConnectionId = selectedConnectionId.value;
   if (item.connectionId) selectedConnectionId.value = item.connectionId;
+  if (previousConnectionId !== selectedConnectionId.value) selectedDatabase.value = '';
   showHistory.value = false;
-  nextTick(() => queryTextarea.value?.focus());
+  void loadSchema();
+  nextTick(() => {
+    syncEditorFromQuery();
+    editorView?.focus();
+  });
 }
 
 function removeHistory(id: number) {
@@ -322,6 +573,7 @@ function clearQuery() {
   queryText.value = '';
   results.value = null;
   planResult.value = null;
+  syncEditorFromQuery();
 }
 
 function formatCell(cell: any) {
@@ -468,19 +720,88 @@ function formatCell(cell: any) {
   min-height: 120px;
 }
 
-.query-textarea {
-  flex: 1;
-  padding: 12px;
-  font-family: var(--dbt-editor-font-family, 'Consolas', 'Monaco', monospace);
-  font-size: 13px;
-  line-height: 1.6;
+.query-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 0 12px;
+  background-color: var(--dbt-editorGroupHeader-tabsBackground);
+  border-bottom: 1px solid var(--dbt-panel-border);
+  overflow-x: auto;
+}
+
+.query-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 4px 4px 0 0;
+  color: var(--dbt-descriptionForeground);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.query-tab.active {
+  background-color: var(--dbt-editor-background);
+  border-color: var(--dbt-panel-border);
+  color: var(--dbt-foreground);
+}
+
+.tab-close {
   border: none;
-  resize: none;
+  background: transparent;
+  color: inherit;
+  padding: 0 0 0 2px;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tab-add {
+  border: none;
+  background: transparent;
+  color: var(--dbt-descriptionForeground);
+  padding: 2px 8px;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.query-editor-host {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
   background-color: var(--dbt-editor-background);
   color: var(--dbt-editor-foreground);
 }
 
-.query-textarea:focus {
+.query-editor-host :deep(.cm-editor) {
+  height: 100%;
+  background-color: var(--dbt-editor-background);
+  color: var(--dbt-editor-foreground);
+  font-family: var(--dbt-editor-font-family, 'Consolas', 'Monaco', monospace);
+  font-size: 13px;
+}
+
+.query-editor-host :deep(.cm-scroller) {
+  font-family: inherit;
+  line-height: 1.6;
+}
+
+.query-editor-host :deep(.cm-gutters) {
+  background-color: var(--dbt-editor-background);
+  color: var(--dbt-descriptionForeground);
+  border-right: 1px solid var(--dbt-panel-border);
+}
+
+.query-editor-host :deep(.cm-activeLine),
+.query-editor-host :deep(.cm-activeLineGutter) {
+  background-color: rgba(128, 128, 128, 0.12);
+}
+
+.query-editor-host :deep(.cm-focused) {
   outline: none;
 }
 

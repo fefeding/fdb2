@@ -134,6 +134,41 @@ export function activate(context: vscode.ExtensionContext): void {
     webViewProvider.showExplorerPanel(q);
   });
 
+  // 备份/恢复：直接打开目标连接与库的「工具」标签（恢复从服务端备份列表选择，webview 内文件选择不可用）
+  const openBackupTools = async (item?: any) => {
+    const q = queryOf(item);
+    if (!q.connectionId) {
+      const conn = await resolveConnection(item);
+      if (!conn?.id) {
+        vscode.window.showWarningMessage('请选择连接后再执行备份/恢复。');
+        return;
+      }
+      q.connectionId = conn.id;
+    }
+    if (!q.database) {
+      const fromItem = item?.connection?.database || item?.database;
+      if (fromItem) {
+        q.database = fromItem;
+      } else {
+        try {
+          const response: any = await bridge.call('/api/database/getDatabases', { id: q.connectionId });
+          const list = response?.data?.databases ?? response?.databases ?? (Array.isArray(response) ? response : []);
+          const names = list.map((db: any) => typeof db === 'string' ? db : db?.name).filter(Boolean);
+          const picked = await vscode.window.showQuickPick(names, { placeHolder: '选择数据库' });
+          if (!picked) return;
+          q.database = picked;
+        } catch (error: any) {
+          vscode.window.showErrorMessage(`加载数据库列表失败: ${error?.message || String(error)}`);
+          return;
+        }
+      }
+    }
+    q.tool = 'backup';
+    webViewProvider.showExplorerPanel(q);
+  };
+  register('dbtool.backupDatabase', openBackupTools);
+  register('dbtool.restoreDatabase', openBackupTools);
+
   register('dbtool.openQueryPanel', async (item?: any) => {
     if (typeof item === 'string') {
       webViewProvider.showQueryPanel(item);
@@ -186,7 +221,12 @@ export function activate(context: vscode.ExtensionContext): void {
       vscode.window.showWarningMessage('请在表节点上右键选择「查看数据」。');
       return;
     }
-    webViewProvider.showTableDataPanel(item.connectionId, item.database, item.table);
+    // 走完整工作台，复用桌面端升级后的可编辑网格（单元格选区/Excel 粘贴/批量提交）
+    webViewProvider.showExplorerPanel({
+      connectionId: item.connectionId,
+      database: item.database,
+      table: item.table
+    });
   });
 
   register('dbtool.viewTableStructure', (item?: any) => {

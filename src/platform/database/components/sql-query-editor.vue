@@ -6,18 +6,21 @@
         <span>SQL查询编辑器</span>
       </div>
       <div class="query-controls">
-        <select v-model="selectedConnection" class="connection-select" @change="loadDatabases">
-          <option value="">选择数据库连接</option>
-          <option v-for="connection in connections" :key="connection.id" :value="connection.id">
-            {{ connection.name }}
-          </option>
-        </select>
-        <select v-model="selectedDatabase" class="connection-select database-select">
-          <option value="">{{ $t('sqlQueryEditor.defaultDatabase') }}</option>
-          <option v-for="database in databases" :key="database" :value="database">
-            {{ database }}
-          </option>
-        </select>
+        <template v-if="!embedded">
+          <select v-model="selectedConnection" class="connection-select" @change="loadDatabases">
+            <option value="">选择数据库连接</option>
+            <option v-for="connection in connections" :key="connection.id" :value="connection.id">
+              {{ connection.name }}
+            </option>
+          </select>
+          <select v-model="selectedDatabase" class="connection-select database-select">
+            <option value="">{{ $t('sqlQueryEditor.defaultDatabase') }}</option>
+            <option v-for="database in databases" :key="database" :value="database">
+              {{ database }}
+            </option>
+          </select>
+        </template>
+        <span v-else class="embedded-connection">{{ currentConnection?.name || '' }}<span v-if="selectedDatabase"> / {{ selectedDatabase }}</span></span>
         <button class="btn-run" @click="executeQuery" :disabled="!querySql || !selectedConnection || isExecuting">
           <i class="bi bi-play-fill"></i>
           <span>执行</span>
@@ -51,6 +54,25 @@
       </button>
     </div>
 
+    <div class="query-tabs">
+      <div
+        v-for="tab in tabs"
+        :key="tab.id"
+        class="query-tab"
+        :class="{ active: tab.id === activeTabId }"
+        @click="switchTab(tab.id)"
+      >
+        <i class="bi bi-file-code"></i>
+        <span>{{ tab.title }}</span>
+        <button v-if="tabs.length > 1" class="tab-close" @click.stop="closeTab(tab.id)" :title="$t('common.delete')">
+          <i class="bi bi-x"></i>
+        </button>
+      </div>
+      <button class="tab-add" @click="addTab" :title="$t('sqlQueryEditor.newQueryTab')">
+        <i class="bi bi-plus-lg"></i>
+      </button>
+    </div>
+
     <div class="query-editor-wrapper">
       <div class="editor-toolbar">
         <div class="toolbar-left">
@@ -71,27 +93,8 @@
         </div>
       </div>
       
-      <div class="editor-container">
-        <textarea
-          ref="sqlEditor"
-          v-model="querySql"
-          class="sql-editor"
-          placeholder="在此输入SQL查询语句..."
-          @input="handleInput"
-          @keydown="handleKeydown"
-          @scroll="syncScroll"
-          spellcheck="false"
-        ></textarea>
-        <div class="line-numbers" ref="lineNumbers" @scroll="syncScroll">
-          <div 
-            v-for="line in lineCount" 
-            :key="line"
-            class="line-number"
-            :class="{ 'current-line': line === currentLine }"
-          >
-            {{ line }}
-          </div>
-        </div>
+      <div class="editor-container" :style="editorContainerStyle">
+        <div ref="editorHost" class="cm-editor-host"></div>
       </div>
     </div>
 
@@ -190,18 +193,39 @@
 </template>
 
 <script lang="ts" setup>
-import { ref, computed, onMounted, nextTick, watch } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
+import { EditorState, Compartment } from '@codemirror/state';
+import {
+  EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightActiveLine,
+  drawSelection, placeholder, highlightSpecialChars
+} from '@codemirror/view';
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { sql as sqlExtension } from '@codemirror/lang-sql';
+import { oneDark } from '@codemirror/theme-one-dark';
+import { syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language';
 import { ConnectionService, DatabaseService } from '@/service/database';
 import type { ConnectionEntity } from '@/typings/database';
 import { getVSCodeBridge, isVSCodeEnvironment } from '@/platform/vscode/bridge';
 import { exportDataToCSV } from '../utils/export';
+import { clipboardKeymap } from '../utils/cm-clipboard';
+import { resolveSqlDialect, formatSqlByParser } from '../utils/sql-format';
+
+const props = defineProps<{
+  /** 嵌入模式：由连接/表详情传入，隐藏连接选择器 */
+  connection?: ConnectionEntity | null;
+  database?: string;
+  height?: number;
+  compact?: boolean;
+}>();
 
 const connectionService = new ConnectionService();
 const databaseService = new DatabaseService();
 const route = useRoute();
 const { t } = useI18n();
+const embedded = computed(() => Boolean(props.connection));
+const editorContainerStyle = computed(() => props.height ? { height: `${props.height}px` } : {});
 
 const SAVED_QUERIES_KEY = 'fdb2.savedQueries';
 const QUERY_HISTORY_KEY = 'fdb2.queryHistory';
@@ -216,10 +240,20 @@ interface SavedQuery {
   createdAt: string;
 }
 
+// 多标签页：每个标签独立保存 SQL，连接/数据库沿用当前选择
+interface QueryTab { id: string; title: string; sql: string }
+let tabSeq = 1;
+const tabs = ref<QueryTab[]>([{ id: '1', title: '查询 1', sql: '' }]);
+const activeTabId = ref('1');
+const activeTab = computed(() => tabs.value.find(tab => tab.id === activeTabId.value) || tabs.value[0]);
+const querySql = computed({
+  get: () => activeTab.value?.sql || '',
+  set: value => { if (activeTab.value) activeTab.value.sql = value; }
+});
+
 // 响应式数据
-const querySql = ref('');
-const selectedConnection = ref('');
-const selectedDatabase = ref('');
+const selectedConnection = ref(props.connection?.id || '');
+const selectedDatabase = ref(props.database || '');
 const connections = ref<ConnectionEntity[]>([]);
 const databases = ref<string[]>([]);
 const queryResults = ref<any[]>([]);
@@ -253,10 +287,6 @@ const sqlSnippets = ref([
 ]);
 
 // 计算属性
-const lineCount = computed(() => {
-  return querySql.value.split('\n').length;
-});
-
 const columns = computed(() => {
   if (resultColumns.value.length > 0) return resultColumns.value;
   if (queryResults.value.length === 0) return [];
@@ -294,9 +324,14 @@ const paginatedResults = computed(() => {
   return sortedResults.value.slice(start, end);
 });
 
-// 引用
-const sqlEditor = ref<HTMLTextAreaElement>();
-const lineNumbers = ref<HTMLDivElement>();
+// CodeMirror 编辑器
+const editorHost = ref<HTMLDivElement | null>(null);
+/** 用 Compartment 热替换方言/补全，避免 schema 异步加载时销毁编辑器、丢失光标和撤销历史。 */
+const languageCompartment = new Compartment();
+const tabStates = new Map<string, EditorState>();
+let editorView: EditorView | null = null;
+const sqlSchema = ref<Record<string, string[]>>({});
+const schemaCache = new Map<string, Record<string, string[]>>();
 
 // 持久化：桌面端用 localStorage，VSCode webview 用宿主 state
 function readPersisted(key: string, stateKey: string): any[] {
@@ -377,78 +412,154 @@ async function loadDatabases() {
   }
 }
 
-function handleInput() {
-  updateCursorInfo();
-  updateLineNumbers();
-}
-
-function handleKeydown(event: KeyboardEvent) {
-  // Tab键插入缩进
-  if (event.key === 'Tab') {
-    event.preventDefault();
-    const textarea = sqlEditor.value;
-    if (!textarea) return;
-    
-    const start = textarea.selectionStart;
-    const end = textarea.selectionEnd;
-    const text = querySql.value;
-    
-    // 插入2个空格作为缩进
-    const newText = text.substring(0, start) + '  ' + text.substring(end);
-    querySql.value = newText;
-    
-    // 设置光标位置
-    nextTick(() => {
-      textarea.selectionStart = textarea.selectionEnd = start + 2;
-      updateCursorInfo();
-    });
-  }
-  
-  // Ctrl+Enter 执行查询
-  if (event.ctrlKey && event.key === 'Enter') {
-    executeQuery();
-  }
-}
+const currentConnection = computed(
+  () => connections.value.find(c => String(c.id) === String(selectedConnection.value)) || props.connection || null
+);
+const currentDbType = computed(() => currentConnection.value?.type || '');
 
 function updateCursorInfo() {
-  const textarea = sqlEditor.value;
-  if (!textarea) return;
-  
-  const text = textarea.value;
-  const position = textarea.selectionStart;
-  
-  const textBeforeCursor = text.substring(0, position);
-  const lines = textBeforeCursor.split('\n');
-  
+  if (!editorView) return;
+  const pos = editorView.state.selection.main.head;
+  const before = editorView.state.doc.sliceString(0, pos);
+  const lines = before.split('\n');
   currentLine.value = lines.length;
   currentColumn.value = (lines[lines.length - 1] || '').length + 1;
 }
 
-function updateLineNumbers() {
-  // 行号由模板自动更新
+function buildEditorExtensions() {
+  return [
+    lineNumbers(),
+    highlightActiveLineGutter(),
+    highlightSpecialChars(),
+    history(),
+    drawSelection(),
+    syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+    placeholder('在此输入 SQL 查询语句...'),
+    languageCompartment.of(sqlExtension({
+      dialect: resolveSqlDialect(currentDbType.value), schema: sqlSchema.value, upperCaseKeywords: true
+    })),
+    oneDark,
+    EditorView.lineWrapping,
+    clipboardKeymap,
+    keymap.of([
+      { key: 'Mod-Enter', preventDefault: true, run: () => { void executeQuery(); return true; } },
+      indentWithTab,
+      ...defaultKeymap,
+      ...historyKeymap
+    ]),
+    EditorView.updateListener.of(update => {
+      if (update.docChanged) querySql.value = update.state.doc.toString();
+      if (update.docChanged || update.selectionSet) updateCursorInfo();
+    })
+  ];
 }
 
-function syncScroll() {
-  if (sqlEditor.value && lineNumbers.value) {
-    lineNumbers.value.scrollTop = sqlEditor.value.scrollTop;
+function initEditor() {
+  if (!editorHost.value) return;
+  editorView?.destroy();
+  editorView = new EditorView({
+    state: EditorState.create({ doc: querySql.value, extensions: buildEditorExtensions() }),
+    parent: editorHost.value
+  });
+  updateCursorInfo();
+}
+
+function reconfigureLanguage() {
+  tabStates.clear();
+  if (!editorView) return;
+  editorView.dispatch({
+    effects: languageCompartment.reconfigure(sqlExtension({
+      dialect: resolveSqlDialect(currentDbType.value), schema: sqlSchema.value, upperCaseKeywords: true
+    }))
+  });
+}
+
+/** 按当前连接/库拉取表与列，供 CodeMirror 自动补全使用；按连接+库缓存。 */
+async function loadSchema() {
+  const connId = String(selectedConnection.value || '');
+  const db = String(selectedDatabase.value || '');
+  if (!connId || !db) {
+    if (Object.keys(sqlSchema.value).length) { sqlSchema.value = {}; reconfigureLanguage(); }
+    return;
+  }
+  const key = `${connId}::${db}`;
+  if (schemaCache.has(key)) {
+    sqlSchema.value = schemaCache.get(key) || {};
+    reconfigureLanguage();
+    return;
+  }
+  try {
+    const info: any = await databaseService.getDatabaseInfo(connId, db);
+    const tables = info?.data?.tables || info?.tables || [];
+    const schema: Record<string, string[]> = {};
+    for (const item of tables.slice(0, 30)) {
+      const name = typeof item === 'string' ? item : item?.name;
+      if (!name) continue;
+      try {
+        const detail: any = await databaseService.getTableInfo(connId, db, name);
+        schema[name] = (detail?.data?.columns || detail?.columns || [])
+          .map((col: any) => col?.name).filter(Boolean);
+      } catch {
+        schema[name] = [];
+      }
+    }
+    schemaCache.set(key, schema);
+    sqlSchema.value = schema;
+    reconfigureLanguage();
+  } catch (error) {
+    console.warn('加载 SQL 补全元数据失败:', error);
   }
 }
 
 function insertSnippet(snippet: any) {
-  const textarea = sqlEditor.value;
-  if (!textarea) return;
-  
-  const start = textarea.selectionStart;
-  const end = textarea.selectionEnd;
-  const text = querySql.value;
-  
-  const newText = text.substring(0, start) + snippet.template + text.substring(end);
-  querySql.value = newText;
-  
-  nextTick(() => {
-    textarea.focus();
-    updateCursorInfo();
+  if (!editorView) return;
+  const pos = editorView.state.selection.main.head;
+  editorView.dispatch({
+    changes: { from: pos, insert: snippet.template },
+    selection: { anchor: pos + snippet.template.length }
   });
+  editorView.focus();
+}
+
+function addTab() {
+  tabSeq += 1;
+  const id = String(tabSeq);
+  tabs.value.push({ id, title: `查询 ${tabSeq}`, sql: '' });
+  activeTabId.value = id;
+  nextTick(() => { editorView?.focus(); });
+}
+
+function stateForTab(tab: QueryTab): EditorState {
+  const cached = tabStates.get(tab.id);
+  if (cached) return cached;
+  return EditorState.create({ doc: tab.sql, extensions: buildEditorExtensions() });
+}
+
+function switchTab(id: string) {
+  if (id === activeTabId.value) return;
+  // 每个标签保存自己的 EditorState（含 history），避免 Ctrl+Z 回退到别的标签的内容
+  if (editorView) tabStates.set(activeTabId.value, editorView.state);
+  activeTabId.value = id;
+  if (editorView && activeTab.value) {
+    editorView.setState(stateForTab(activeTab.value));
+    updateCursorInfo();
+  }
+}
+
+function closeTab(id: string) {
+  if (tabs.value.length <= 1) return;
+  tabStates.delete(id);
+  const index = tabs.value.findIndex(tab => tab.id === id);
+  tabs.value.splice(index, 1);
+  if (activeTabId.value === id) {
+    const nextId = tabs.value[Math.max(0, index - 1)]?.id || tabs.value[0]?.id || '1';
+    activeTabId.value = nextId;
+    const next = tabs.value.find(tab => tab.id === nextId);
+    if (editorView && next) {
+      editorView.setState(stateForTab(next));
+      updateCursorInfo();
+    }
+  }
 }
 
 async function executeQuery() {
@@ -528,19 +639,14 @@ async function executeQuery() {
 }
 
 function formatSql() {
-  // 简单的SQL格式化
-  let formatted = querySql.value
-    .replace(/\s+/g, ' ')
-    .replace(/,/g, ',\n    ')
-    .replace(/\bFROM\b/gi, '\nFROM')
-    .replace(/\bWHERE\b/gi, '\nWHERE')
-    .replace(/\bORDER BY\b/gi, '\nORDER BY')
-    .replace(/\bGROUP BY\b/gi, '\nGROUP BY')
-    .replace(/\bHAVING\b/gi, '\nHAVING')
-    .replace(/\bLIMIT\b/gi, '\nLIMIT')
-    .trim();
-  
+  const formatted = formatSqlByParser(querySql.value, currentDbType.value);
+  if (!formatted) return;
   querySql.value = formatted;
+  if (editorView) {
+    editorView.dispatch({
+      changes: { from: 0, to: editorView.state.doc.length, insert: formatted }
+    });
+  }
 }
 
 function clearQuery() {
@@ -673,7 +779,7 @@ async function loadSavedQuery(item: SavedQuery) {
   queryError.value = '';
   nextTick(() => {
     updateCursorInfo();
-    sqlEditor.value?.focus();
+    editorView?.focus();
   });
 }
 
@@ -694,26 +800,50 @@ onMounted(async () => {
   await loadConnections();
   loadSavedQueries();
 
-  // 支持从查询历史「重新执行」跳转过来时带入 SQL / 连接 / 数据库
-  const sql = route.query.sql;
-  if (typeof sql === 'string' && sql) querySql.value = sql;
-  const connectionId = route.query.connectionId;
-  if (typeof connectionId === 'string' && connectionId) {
-    selectedConnection.value = connectionId;
-    await loadDatabases();
+  if (!embedded.value) {
+    // 支持从查询历史「重新执行」跳转过来时带入 SQL / 连接 / 数据库
+    const sql = route.query.sql;
+    if (typeof sql === 'string' && sql) querySql.value = sql;
+    const connectionId = route.query.connectionId;
+    if (typeof connectionId === 'string' && connectionId) {
+      selectedConnection.value = connectionId;
+      await loadDatabases();
+    }
+    const database = route.query.database;
+    if (typeof database === 'string' && database) selectedDatabase.value = database;
   }
-  const database = route.query.database;
-  if (typeof database === 'string' && database) selectedDatabase.value = database;
 
-  nextTick(() => updateCursorInfo());
-});
-
-// 监听查询文本变化
-watch(querySql, () => {
   nextTick(() => {
-    updateCursorInfo();
+    initEditor();
+    void loadSchema();
   });
 });
+
+onBeforeUnmount(() => {
+  editorView?.destroy();
+  editorView = null;
+});
+
+// querySql 是标签页内容的投影；外部赋值时同步回编辑器，编辑器输入时不重复写回
+watch(querySql, value => {
+  if (editorView && editorView.state.doc.toString() !== value) {
+    editorView.dispatch({
+      changes: { from: 0, to: editorView.state.doc.length, insert: value }
+    });
+  }
+  updateCursorInfo();
+});
+
+watch([selectedConnection, selectedDatabase], () => {
+  void loadSchema();
+});
+
+// 嵌入模式：同一面板复用时 props 会变化，必须同步执行目标，否则 SQL 打到旧连接/旧库
+watch(() => [props.connection?.id, props.database], ([connectionId, database]) => {
+  if (!embedded.value) return;
+  selectedConnection.value = String(connectionId || '');
+  selectedDatabase.value = String(database || '');
+}, { immediate: true });
 </script>
 
 <style scoped>
@@ -914,6 +1044,76 @@ watch(querySql, () => {
   display: flex;
   position: relative;
   overflow: hidden;
+}
+
+.cm-editor-host {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.cm-editor-host :deep(.cm-editor) {
+  height: 100%;
+  font-size: 14px;
+}
+
+.cm-editor-host :deep(.cm-focused) {
+  outline: none;
+}
+
+.query-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 0.25rem 1rem 0;
+  background: var(--db-bg-soft3);
+  border-bottom: 1px solid var(--db-border);
+  overflow-x: auto;
+}
+
+.query-tab {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  color: var(--db-text-muted);
+  font-size: 0.8rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.query-tab.active {
+  background: var(--db-surface);
+  border-color: var(--db-border);
+  color: var(--db-text-body);
+}
+
+.tab-close {
+  border: none;
+  background: transparent;
+  color: inherit;
+  padding: 0 0 0 0.15rem;
+  cursor: pointer;
+}
+
+.tab-add {
+  border: none;
+  background: transparent;
+  color: var(--db-text-muted);
+  padding: 0.35rem 0.6rem;
+  cursor: pointer;
+}
+
+.embedded-connection {
+  font-size: 0.8rem;
+  color: var(--db-text-muted);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sql-editor {

@@ -22,8 +22,9 @@
         </thead>
         <tbody class="table-group-divider">
             <tr v-for="(row, index) in props.data" :key="index" @click="emits('rowClicked', row, index)" style="cursor: pointer;">
-                <td v-for="column in props.columns" :key="column.name">
-                    <slot :name="column.name||column" :row="row" :column="column">
+                <td v-for="column in props.columns" :key="column.name"
+                    @click="emits('cellClicked', { row, rowIndex: index, column, event: $event })">
+                    <slot :name="column.name||column" :row="row" :column="column" :index="index">
                         <component v-if="column.component" :is="column.component"></component>
                         <span v-else>{{ renderDataItem(row, column) }}</span>
                     </slot>                    
@@ -99,7 +100,7 @@
     }
   });
 
-  const emits = defineEmits(['pageChanged', 'rowClicked', 'sortChanged']);
+  const emits = defineEmits(['pageChanged', 'rowClicked', 'cellClicked', 'sortChanged']);
 
   function renderDataItem(row: any, column: any) {
     if(typeof column === 'string') return row[column];

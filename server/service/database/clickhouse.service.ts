@@ -402,7 +402,7 @@ export class ClickHouseService extends BaseDatabaseService {
   /**
    * 将 SQL 文本拆分为语句，正确处理单/双引号、反引号标识符与 -- /* 注释中的分号。
    */
-  private static splitSqlStatements(text: string): string[] {
+  static splitSqlStatements(text: string): string[] {
     const statements: string[] = [];
     let cur = '';
     let inSingle = false;

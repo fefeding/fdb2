@@ -346,9 +346,11 @@
         <!-- SQL标签页 -->
         <div v-if="activeTab === 'sql' && !isDocDb" class="tab-panel">
           <div class="sql-section">
-            <SqlExecutor 
+            <SqlQueryEditor
               :connection="connection"
               :database="database"
+              :height="360"
+              compact
             />
           </div>
         </div>
@@ -395,7 +397,7 @@ import { isDocumentDb, nounOf } from '@/typings/database-types';
 
 import TableDataGrid from './table-data-grid.vue';
 import TableEditor from './table-editor.vue';
-import SqlExecutor from './sql-executor.vue';
+import SqlQueryEditor from './sql-query-editor.vue';
 import { exportDataToCSV, exportDataToJSON, exportDataToExcel, formatFileName } from '../utils/export';
 import { modal } from '@/utils/modal';
 import { toast } from '@/utils/toast';

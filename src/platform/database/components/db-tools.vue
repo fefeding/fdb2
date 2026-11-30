@@ -15,15 +15,16 @@
           {{ $t('dbTools.dataBackup') }}
         </h6>
         <div class="tool-actions">
-          <button class="btn btn-outline-secondary btn-sm" @click="backupDatabase">
+          <button class="btn btn-outline-secondary btn-sm" :disabled="isRemoteProxyConnection" :title="isRemoteProxyConnection ? $t('dbTools.remoteBackupUnsupported') : undefined" @click="backupDatabase">
             <i class="bi bi-download"></i> {{ $t('dbTools.backupDatabase') }}
           </button>
-          <button class="btn btn-outline-secondary btn-sm" @click="showRestoreModal">
+          <button class="btn btn-outline-secondary btn-sm" :disabled="isRemoteProxyConnection" :title="isRemoteProxyConnection ? $t('dbTools.remoteBackupUnsupported') : undefined" @click="showRestoreModal">
             <i class="bi bi-upload"></i> {{ $t('dbTools.restoreDatabase') }}
           </button>
-          <button class="btn btn-outline-secondary btn-sm" @click="showScheduleModal">
+          <button class="btn btn-outline-secondary btn-sm" :disabled="isRemoteProxyConnection" :title="isRemoteProxyConnection ? $t('dbTools.remoteBackupUnsupported') : undefined" @click="showScheduleModal">
             <i class="bi bi-clock"></i> {{ $t('dbTools.scheduledBackup') }}
           </button>
+          <span v-if="isRemoteProxyConnection" class="text-muted small ms-2">{{ $t('dbTools.remoteBackupUnsupported') }}</span>
         </div>
       </div>
 
@@ -321,25 +322,61 @@
             <button type="button" class="btn-close" @click="closeRestoreModal"></button>
           </div>
           <div class="modal-body">
-            <p>{{ $t('dbTools.restoreSelectFile') }}</p>
-            <div class="alert alert-warning small py-2">
-              {{ $t('dbTools.restoreClientNotice') }}
-              {{ $t('dbTools.restoreClientLimit') }}
-            </div>
             <div class="mb-3">
-              <input type="file" class="form-control" @change="handleFileSelect" accept=".sql,text/sql,text/plain">
+              <label class="form-label">{{ $t('dbTools.restoreSourceLabel') }}</label>
+              <select v-model="restoreSource" class="form-select">
+                <option value="server">{{ $t('dbTools.restoreSourceServer') }}</option>
+                <option v-if="canUseLocalFile" value="local">{{ $t('dbTools.restoreSourceLocal') }}</option>
+              </select>
             </div>
-            <div v-if="selectedFile" class="alert alert-info">
-              {{ $t('dbTools.selectedFile') }}{{ selectedFile.name }}
-            </div>
-            <div class="mb-3 form-check">
-              <input type="checkbox" class="form-check-input" v-model="restoreOptions.dropExisting" id="dropExisting" disabled>
-              <label class="form-check-label" for="dropExisting">{{ $t('dbTools.dropExistingTable') }}</label>
-            </div>
+
+            <template v-if="restoreSource === 'server'">
+              <div class="mb-3">
+                <label class="form-label">{{ $t('dbTools.restoreBackupFile') }}</label>
+                <select v-model="selectedBackupPath" class="form-select">
+                  <option value="">{{ $t('dbTools.restoreChooseBackup') }}</option>
+                  <option v-for="file in backupFiles" :key="file.path" :value="file.path">
+                    {{ file.name }} ({{ formatSize(file.size) }})
+                  </option>
+                </select>
+                <div v-if="!backupFiles.length" class="form-text">{{ $t('dbTools.restoreNoBackups') }}</div>
+              </div>
+              <div class="mb-3">
+                <label class="form-label">{{ $t('dbTools.restoreTablesLabel') }}</label>
+                <div class="restore-table-list border rounded p-2">
+                  <div v-for="table in tables" :key="table.name" class="form-check">
+                    <input class="form-check-input" type="checkbox" :id="'restore-' + table.name"
+                           :value="table.name" v-model="restoreTables">
+                    <label class="form-check-label" :for="'restore-' + table.name">{{ table.name }}</label>
+                  </div>
+                  <div v-if="!tables.length" class="text-muted small">{{ $t('dbTools.restoreNoTables') }}</div>
+                </div>
+                <div class="form-text">{{ $t('dbTools.restoreTablesHint') }}</div>
+              </div>
+              <div class="mb-3 form-check">
+                <input type="checkbox" class="form-check-input" v-model="restoreOptions.dropExisting" id="dropExisting"
+                       :disabled="!restoreTables.length">
+                <label class="form-check-label" for="dropExisting">{{ $t('dbTools.dropExistingTable') }}</label>
+              </div>
+            </template>
+
+            <template v-else>
+              <div class="alert alert-warning small py-2">
+                {{ $t('dbTools.restoreClientNotice') }}
+                {{ $t('dbTools.restoreClientLimit') }}
+              </div>
+              <div class="mb-3">
+                <input type="file" class="form-control" @change="handleFileSelect" accept=".sql,text/sql,text/plain">
+              </div>
+              <div v-if="selectedFile" class="alert alert-info">
+                {{ $t('dbTools.selectedFile') }}{{ selectedFile.name }}
+              </div>
+            </template>
           </div>
           <div class="modal-footer">
             <button type="button" class="btn btn-secondary" @click="closeRestoreModal">{{ $t('common.cancel') }}</button>
-            <button type="button" class="btn btn-primary" @click="performRestore" :disabled="!selectedFile || restoring">
+            <button type="button" class="btn btn-primary" @click="performRestore"
+                    :disabled="restoring || (restoreSource === 'server' ? !selectedBackupPath : !selectedFile)">
               <span v-if="restoring" class="spinner-border spinner-border-sm me-2"></span>
               {{ $t('dbTools.restoreBtn') }}
             </button>
@@ -477,6 +514,7 @@ import { isDocumentDb } from '@/typings/database-types';
 import { modal } from '@/utils/modal';
 import { toast } from '@/utils/toast';
 import { saveTextFile } from '@/utils/download';
+import { isVSCodeEnvironment } from '@/platform/vscode/bridge';
 
 const { t, te } = useI18n();
 
@@ -497,6 +535,14 @@ const databaseService = new DatabaseService();
 const restoreModalVisible = ref(false);
 const selectedFile = ref<File | null>(null);
 const restoring = ref(false);
+const restoreSource = ref<'server' | 'local'>('server');
+// VSCode webview 内的 <input type=file> 无法把文件交给宿主，隐藏本地恢复选项
+const canUseLocalFile = !isVSCodeEnvironment();
+// 远程代理连接（复合 id）的备份文件会落在远端机器，本机无法列出/恢复，服务端也会拒绝
+const isRemoteProxyConnection = computed(() => !!(props.connection as any)?._remote || String(props.connection?.id || '').includes('::'));
+const backupFiles = ref<Array<{ name: string; path: string; size: number; createdAt: number }>>([]);
+const selectedBackupPath = ref('');
+const restoreTables = ref<string[]>([]);
 const resultsContentRef = ref<HTMLElement | null>(null);
 
 // 工具组件状态
@@ -1319,13 +1365,38 @@ function showAuditLog() {
 }
 
 // 恢复功能
-function showRestoreModal() {
+function formatSize(bytes: number): string {
+  if (!bytes) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  return `${(bytes / Math.pow(1024, index)).toFixed(1)} ${units[index]}`;
+}
+
+async function showRestoreModal() {
   restoreModalVisible.value = true;
+  restoreSource.value = 'server';
+  selectedBackupPath.value = '';
+  restoreTables.value = [];
+  restoreOptions.value.dropExisting = false;
+  const connectionId = props.connection?.id;
+  if (!connectionId) return;
+  try {
+    const [backupRes, tablesRes] = await Promise.all([
+      databaseService.listBackups(),
+      databaseService.getTables(connectionId, props.database)
+    ]);
+    if (backupRes.ret === 0) backupFiles.value = backupRes.data?.files || [];
+    if (tablesRes.ret === 0) tables.value = tablesRes.data || [];
+  } catch (error) {
+    console.error('加载备份列表失败:', error);
+  }
 }
 
 function closeRestoreModal() {
   restoreModalVisible.value = false;
   selectedFile.value = null;
+  selectedBackupPath.value = '';
+  restoreTables.value = [];
 }
 
 function handleFileSelect(event: Event) {
@@ -1335,11 +1406,42 @@ function handleFileSelect(event: Event) {
   }
 }
 
+/** 服务端恢复：从数据目录的备份文件执行，支持按表筛选与恢复前删表。 */
+async function performServerRestore() {
+  const connectionId = props.connection?.id;
+  if (!connectionId || !selectedBackupPath.value) return;
+  const operation = t('dbTools.restoreDatabase');
+  restoring.value = true;
+  try {
+    await databaseService.restoreDatabase(connectionId, props.database, selectedBackupPath.value, {
+      tables: restoreTables.value,
+      dropExisting: restoreOptions.value.dropExisting,
+      jobId: `restore-${Date.now()}`
+    });
+    const message = t('dbTools.restoreServerResult', {
+      file: backupFiles.value.find(file => file.path === selectedBackupPath.value)?.name || selectedBackupPath.value,
+      tables: restoreTables.value.length || t('dbTools.restoreAllTables')
+    });
+    toast.success(message);
+    addExecutionResult(operation, 'success', { message, file: selectedBackupPath.value });
+    closeRestoreModal();
+  } catch (error: any) {
+    modal.error(error?.msg || error?.message || t('dbTools.restoreFailed'));
+    addExecutionResult(operation, 'error', formatError(error));
+  } finally {
+    restoring.value = false;
+  }
+}
+
 /**
  * 客户端 SQL 文件恢复：读取文件文本后逐条执行（不再把 selectedFile.name 当作服务器路径）。
  * 限制见模态框说明：按分号朴素拆分，不解析存储过程/触发器中的分号与 DELIMITER，dropExisting 不生效。
  */
 async function performRestore() {
+  if (restoreSource.value === 'server') {
+    await performServerRestore();
+    return;
+  }
   if (!selectedFile.value) return;
   const connectionId = props.connection?.id;
   if (!connectionId) {

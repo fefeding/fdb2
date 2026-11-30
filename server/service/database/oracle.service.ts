@@ -638,7 +638,7 @@ export class OracleService extends BaseDatabaseService {
     // Oracle备份数据库
     try {
       // 使用RMAN命令备份
-      const backupPath = options?.path || path.join(__dirname, '..', '..', 'backups');
+      const backupPath = options?.path || getDataPath('backups');
       
       // 确保备份目录存在
       if (!fs.existsSync(backupPath)) {

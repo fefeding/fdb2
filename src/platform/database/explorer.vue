@@ -199,6 +199,7 @@
           :tables="getTablesForDatabase(selectedConnection.id||'', selectedDatabase)"
           :database-info="databaseInfo"
           :loading="loadingDatabases.has(`${selectedConnection.id}-${selectedDatabase}`)"
+          :initial-tab="route.query.tool === 'backup' ? 'tools' : undefined"
           @select-table="selectTable"
           @refresh-database="handleRefreshDatabase"
           @execute-sql="handleExecuteSql"

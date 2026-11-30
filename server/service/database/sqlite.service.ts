@@ -284,7 +284,7 @@ export class SQLiteService extends BaseDatabaseService {
     // SQLite备份数据库
     try {
       // SQLite备份就是复制数据库文件
-      const backupPath = options?.path || path.join(__dirname, '..', '..', 'backups');
+      const backupPath = options?.path || getDataPath('backups');
       
       // 确保备份目录存在
       if (!fs.existsSync(backupPath)) {

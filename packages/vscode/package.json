@@ -72,6 +72,8 @@
     "onCommand:dbtool.viewTableStructure",
     "onCommand:dbtool.copyTableName",
     "onCommand:dbtool.copySelectSQL",
+    "onCommand:dbtool.backupDatabase",
+    "onCommand:dbtool.restoreDatabase",
     "onCommand:dbtool.rate"
   ],
   "contributes": {
@@ -178,6 +180,16 @@
         "category": "%dbtool.category%"
       },
       {
+        "command": "dbtool.backupDatabase",
+        "title": "%command.backupDatabase.title%",
+        "category": "%dbtool.category%"
+      },
+      {
+        "command": "dbtool.restoreDatabase",
+        "title": "%command.restoreDatabase.title%",
+        "category": "%dbtool.category%"
+      },
+      {
         "command": "dbtool.rate",
         "title": "%command.rate.title%",
         "category": "%dbtool.category%"
@@ -197,6 +209,16 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "dbtool.backupDatabase",
+          "when": "view == databaseExplorer && (viewItem == connection || viewItem == database)",
+          "group": "backup@1"
+        },
+        {
+          "command": "dbtool.restoreDatabase",
+          "when": "view == databaseExplorer && (viewItem == connection || viewItem == database)",
+          "group": "backup@2"
+        },
         {
           "command": "dbtool.openDatabasePanel",
           "when": "view == databaseExplorer && viewItem == connection",

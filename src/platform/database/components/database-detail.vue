@@ -338,9 +338,11 @@
         <!-- SQL执行标签页（文档型不渲染，避免执行必然失败的 SQL） -->
         <div v-if="activeTab === 'sql' && !isDocDb" class="tab-panel">
           <div class="sql-executor-section">
-            <SqlExecutor 
+            <SqlQueryEditor
               :connection="connection"
               :database="database"
+              :height="360"
+              compact
             />
           </div>
         </div>
@@ -500,7 +502,7 @@ import { ref, computed, onMounted, watch } from 'vue';
 import type { ConnectionEntity, TableEntity } from '@/typings/database';
 import { useI18n } from 'vue-i18n';
 import TableEditor from './table-editor.vue';
-import SqlExecutor from './sql-executor.vue';
+import SqlQueryEditor from './sql-query-editor.vue';
 import DocumentQueryPanel from './document-query-panel.vue';
 import DbTools from './db-tools.vue';
 import { modal } from '@/utils/modal';
@@ -515,6 +517,8 @@ const props = defineProps<{
   tables: TableEntity[];
   databaseInfo: any;
   loading: boolean;
+  /** VSCode 命令可通过 route.query.tool=backup 直接跳到工具标签 */
+  initialTab?: string;
 }>();
 
 // Emits
@@ -532,7 +536,7 @@ const { t } = useI18n();
 const isDocDb = computed(() => isDocumentDb((props.connection as any)?.type));
 const tableNoun = computed(() => nounOf((props.connection as any)?.type, 'table'));
 // 响应式数据
-const activeTab = ref('tables');
+const activeTab = ref(props.initialTab || 'tables');
 const showCreateTable = ref(false);
 const showCreateView = ref(false);
 const showCreateProcedure = ref(false);
@@ -740,6 +744,11 @@ onMounted(() => {
     loadProcedures();
     loadFunctions();
   }
+});
+
+// 宿主命令可随时切换初始标签（例如「备份数据库」直达工具页）
+watch(() => props.initialTab, tab => {
+  if (tab) activeTab.value = tab;
 });
 
 // 监听变化

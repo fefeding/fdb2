@@ -13,7 +13,8 @@ import {
   getExportJobRoute
 } from './service/database/export-progress';
 import { dataModelOf } from './core/dialect';
-import { getDataPath, ensureDataDir } from './utils/data-dir';
+import { getDataDir, getDataPath, ensureDataDir } from './utils/data-dir';
+import { ClickHouseService } from './service/database/clickhouse.service';
 
 // 远程代理相关常量
 const REMOTE_ID_SEP = '::';
@@ -106,8 +107,16 @@ function isRemoteConnection(conn: any): boolean {
   return !!conn && conn.type === 'remote';
 }
 
+/** MySQL/PG 备份恢复会把库名拼进外部命令，必须挡住 shell 元字符与路径分隔符。 */
+export function assertSafeDatabaseName(name: string): void {
+  // 允许字母/数字/下划线/连字符/点/$/中文字符及常见 Unicode 字母；禁止空白、路径符、shell 元字符、控制字符
+  if (!name || name === '.' || name === '..' || /[\s/\\;|&`$()<>'"\x00-\x1f]/.test(name) || !/^[\w.\-\u0080-\uffff]+$/.test(name)) {
+    throw Error('数据库名称包含非法字符');
+  }
+}
+
 /** 监控类接口只允许本地页面/扩展宿主调用，阻止任意网页读取本机 SQL 样本。 */
-function isTrustedLocalRequest(headers?: any): boolean {
+export function isTrustedLocalRequest(headers?: any): boolean {
   const origin = headers?.origin || headers?.Origin;
   if (!origin) return true; // Electron / VSCode 内进程调用没有 Origin
   try {
@@ -518,6 +527,39 @@ async function executeBackupSchedule(schedule: BackupSchedule): Promise<string> 
 
 let backupSweepRunning = false;
 
+/** 用原子创建占位文件抢占同一间隔的备份机会，避免 CLI / VSCode / 桌面端同时补跑。 */
+function claimBackupSlot(schedule: BackupSchedule, intervalMs: number): string | null {
+  const slot = Math.floor(Date.now() / intervalMs);
+  ensureDataDir();
+  const lock = getDataPath(`.backup-claim-${schedule.id}-${slot}`);
+  try {
+    fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
+    return lock;
+  } catch (error: any) {
+    if (error?.code === 'EEXIST') return null;
+    throw error;
+  }
+}
+
+/** 清理崩溃遗留的抢占标记（超过 7 天）。 */
+function cleanupStaleBackupClaims(): void {
+  try {
+    const dir = getDataDir();
+    const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const isClaim = entry.name.startsWith('.backup-claim-');
+      const isTempRestore = entry.name.startsWith('.restore-') && entry.name.endsWith('.sql');
+      if (!isClaim && !isTempRestore) continue;
+      const full = path.join(dir, entry.name);
+      if (fs.statSync(full).mtimeMs < cutoff) fs.unlinkSync(full);
+    }
+  } catch {
+    // 清理失败不影响调度
+  }
+}
+cleanupStaleBackupClaims();
+
 /** 每分钟检查一次到期的计划；仅在本服务进程存活期间运行。 */
 async function runDueBackups(): Promise<void> {
   if (backupSweepRunning) return; // 全局重入保护：上一轮未结束（含备份 I/O）时直接跳过本次 tick
@@ -531,10 +573,13 @@ async function runDueBackups(): Promise<void> {
         if (!s.enabled || inFlightScheduleIds.has(s.id)) continue;
         const intervalMs = Math.max(1, Number(s.intervalMinutes) || 60) * 60 * 1000;
         if (now - (s.lastRunAt || 0) < intervalMs) continue;
+        const lock = claimBackupSlot(s, intervalMs);
+        if (!lock) continue;
         try {
           await executeBackupSchedule(s);
           changed = true;
         } catch (e: any) {
+          try { fs.unlinkSync(lock); } catch { /* 失败时允许下一轮重试 */ }
           console.warn(`[backup-schedule] ${s.connectionId}/${s.databaseName} 备份失败:`, e?.message || e);
         }
       }
@@ -552,6 +597,146 @@ const backupScheduler = setInterval(() => {
 }, 60 * 1000);
 // 不阻止进程退出（VSCode 扩展宿主 / CLI 也会导入本模块）
 (backupScheduler as any).unref?.();
+
+// 启动时立即检查一次到期计划：此前最长要等 60 秒才补跑，关闭服务期间的到期备份会被错过。
+void runDueBackups().catch((e: any) => {
+  console.warn('[backup-schedule] 启动补跑失败:', e?.message || e);
+});
+
+// ---------------- 备份文件与服务端恢复 ----------------
+
+const BACKUP_DIR = 'backups';
+
+/** 恢复接口只允许读取数据目录 backups/ 下的文件，避免任意路径读取（含符号链接逃逸）。 */
+export function resolveBackupPath(filePath: string): string {
+  const base = path.resolve(getDataPath(BACKUP_DIR));
+  const candidate = path.isAbsolute(filePath) ? path.resolve(filePath) : path.resolve(base, filePath);
+  // 文件可能尚不存在：取最近一个存在的祖先做 realpath 再拼回剩余部分，保证 macOS /tmp -> /private/tmp 这类符号链接不会造成误拒
+  const realPathOf = (target: string): string => {
+    let current = path.resolve(target);
+    const trailing: string[] = [];
+    while (!fs.existsSync(current)) {
+      const parent = path.dirname(current);
+      if (parent === current) return target;
+      trailing.unshift(path.basename(current));
+      current = parent;
+    }
+    return path.join(fs.realpathSync(current), ...trailing);
+  };
+  const realBase = realPathOf(base);
+  const realCandidate = realPathOf(candidate);
+  const lower = (value: string) => process.platform === 'win32' ? value.toLowerCase() : value;
+  const prefix = lower(realBase) + lower(path.sep);
+  if (!lower(realCandidate).startsWith(prefix)) throw Error('备份文件路径不合法');
+  if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) throw Error(`备份文件不存在: ${filePath}`);
+  return candidate;
+}
+
+/** 枚举服务端备份文件，供 UI 选择恢复源。 */
+function listBackupFiles(): Array<{ name: string; path: string; size: number; createdAt: number }> {
+  const dir = getDataPath(BACKUP_DIR);
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir, { withFileTypes: true })
+    .filter(entry => entry.isFile() && !entry.name.startsWith('.'))
+    .map(entry => {
+      const full = path.join(dir, entry.name);
+      const stat = fs.statSync(full);
+      return { name: entry.name, path: full, size: stat.size, createdAt: stat.mtimeMs };
+    })
+    .sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/** 去掉行注释与块注释，避免注释里的 "INSERT INTO secrets" 被当成真实表引用。 */
+export function stripSqlComments(statement: string): string {
+  return statement.replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ');
+}
+
+/** 引用标识符：`a``b` / "a""b" / [a]]b] / 裸标识符。 */
+const IDENT_SOURCE = String.raw`(?:` + '`(?:[^`]|``)+`|"(?:[^"]|"")+"|\\[[^\\]]+\\]|[A-Za-z_][\\w$]*)';
+
+/** 去掉标识符的引用符并还原转义（`` -> `，"" -> "）。 */
+function unquoteIdentifier(text: string): string {
+  if (text.startsWith('`') && text.endsWith('`')) return text.slice(1, -1).replace(/``/g, '`');
+  if (text.startsWith('"') && text.endsWith('"')) return text.slice(1, -1).replace(/""/g, '"');
+  if (text.startsWith('[') && text.endsWith(']')) return text.slice(1, -1).replace(/\]\]/g, ']');
+  return text;
+}
+
+/** 从限定名（如 `db`.`users`）中取出最后一段作为表名（保留原始大小写）。 */
+function tableNameFromQualified(text: string): string | undefined {
+  const identifiers = text.match(new RegExp(IDENT_SOURCE, 'g'));
+  if (!identifiers?.length) return undefined;
+  return unquoteIdentifier(identifiers[identifiers.length - 1]);
+}
+
+/**
+ * 从 SQL 语句中找出主要目标表；无表引用的语句（SET/BEGIN/COMMIT/CREATE DATABASE）会被保留。
+ * 动词与 TABLE 关键字必须一起匹配，否则 CREATE TABLE users 会把 "TABLE" 误认成表名。
+ */
+export function statementTableRefs(statement: string): string[] {
+  const clean = stripSqlComments(statement);
+  const qualified = String.raw`(?:${IDENT_SOURCE}\s*\.\s*)*${IDENT_SOURCE}`;
+  const patterns = [
+    String.raw`\b(?:CREATE|ALTER|DROP|TRUNCATE)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(${qualified})`,
+    String.raw`\bINSERT\s+INTO\s+(${qualified})`,
+    String.raw`\bUPDATE\s+(${qualified})\s+SET\b`,
+    String.raw`\bDELETE\s+FROM\s+(${qualified})`,
+    String.raw`\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?${IDENT_SOURCE}\s+ON\s+(${qualified})`,
+    String.raw`\bDROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?${IDENT_SOURCE}\s+ON\s+(${qualified})`
+  ];
+  const refs: string[] = [];
+  for (const source of patterns) {
+    const re = new RegExp(source, 'gi');
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(clean)) !== null) {
+      const name = tableNameFromQualified(match[1] || '');
+      if (name) refs.push(name);
+    }
+  }
+  return refs;
+}
+
+/** 按表过滤 SQL 备份，写入临时文件后交给方言原生恢复流程执行。 */
+function filterSqlBackupByTables(sourcePath: string, tables: string[]): string {
+  const wanted = new Set(tables.map(name => name.toLowerCase()));
+  const statements = ClickHouseService.splitSqlStatements(fs.readFileSync(sourcePath, 'utf8'));
+  const kept = statements.filter(stmt => {
+    const refs = statementTableRefs(stmt);
+    return refs.length === 0 || refs.some(ref => wanted.has(ref.toLowerCase()));
+  });
+  if (!kept.length) throw Error('选中的表在备份文件中没有对应语句');
+  const tempFile = path.join(getDataPath(BACKUP_DIR), `.restore-${Date.now()}-${Math.random().toString(36).slice(2)}.sql`);
+  fs.writeFileSync(tempFile, kept.join(';\n') + '\n', 'utf8');
+  return tempFile;
+}
+
+/** 限定名（schema.table）逐段引用，不能把整个名字塞进一对引号。 */
+export function quoteRestoreIdentifier(name: string, dbType: string): string {
+  return name.split('.').map(part => {
+    if (/^(mysql|mariadb|clickhouse)$/i.test(dbType)) return `\`${part.replace(/`/g, '``')}\``;
+    if (/^mssql$/i.test(dbType)) return `[${part.replace(/]/g, ']]')}]`;
+    return `"${part.replace(/"/g, '""')}"`;
+  }).join('.');
+}
+
+/** dropExisting：恢复前删除目标表（仅 SQL 备份可按表执行）。 */
+async function dropTablesBeforeRestore(connectionId: string, databaseName: string, tables: string[]): Promise<void> {
+  if (!tables.length) return;
+  const dataSource = await (databaseService as any).connectionService.getActiveConnection(connectionId, databaseName);
+  const dbType = String(dataSource.options?.type || '');
+  const oracle = /^oracle$/i.test(dbType);
+  for (const table of tables) {
+    const quoted = quoteRestoreIdentifier(table, dbType);
+    // Oracle 12c/19c 不支持 DROP TABLE IF EXISTS；表不存在时忽略 ORA-00942。
+    const sql = oracle ? `DROP TABLE ${quoted}` : `DROP TABLE IF EXISTS ${quoted}`;
+    try {
+      await databaseService.executeQuery(connectionId, sql, databaseName, 'internal');
+    } catch (error: any) {
+      const message = String(error?.message || error);
+      if (!oracle || !/ORA-00942|table or view does not exist/i.test(message)) throw error;
+    }
+  }
+}
 
 /** Web 端另存为流程使用的中间文件目录，与用户主动选择目录的导出文件隔离 */
 function getExportTempDir(): string {
@@ -660,6 +845,12 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
     // 远程代理连接本身的测试：直接探活远程服务
     if (pathname === '/api/database/testConnection' && body && isRemoteConnection(body)) {
       return await testRemoteConnection(body);
+    }
+
+    // 备份/恢复文件保存在执行服务的本机数据目录；经代理转发会导致文件列表与目标库不在同一台机器，故仅限本地服务端连接
+    if (pathname === '/api/database/backup' || pathname === '/api/database/restore') {
+      const connId = extractConnId(pathname, body);
+      if (connId && connId.includes(REMOTE_ID_SEP)) throw Error('备份与恢复仅支持本地服务端的连接，不能用于远程代理连接');
     }
 
     // 复合 id（proxyId::remoteConnId）→ 转发到远程：
@@ -945,6 +1136,7 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
     if (pathname === '/api/database/backup') {
       const { id, databaseName, options } = body;
       if (!id || !databaseName) throw Error('Missing parameters: id, databaseName');
+      assertSafeDatabaseName(databaseName);
       const result = await databaseService.backupDatabase(id, databaseName, options);
       return { success: true, result };
     }
@@ -1013,12 +1205,45 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       });
     }
 
-    // /api/database/restore
+    // 枚举服务端备份文件，供 UI 选择恢复源（备份文件属于本机资源，不接受远程代理转发）
+    if (pathname === '/api/database/listBackups') {
+      if (headers && headers[REMOTE_PROXY_HEADER]) throw Error('备份文件仅允许从服务端本地访问');
+      if (!isTrustedLocalRequest(headers)) throw Error('Forbidden origin');
+      return { files: listBackupFiles() };
+    }
+
+    // /api/database/restore：支持按表恢复与恢复前删表（仅 SQL 备份）
     if (pathname === '/api/database/restore') {
+      if (headers && headers[REMOTE_PROXY_HEADER]) throw Error('备份文件仅允许从服务端本地访问');
       const { id, databaseName, filePath, options } = body;
       if (!id || !databaseName || !filePath) throw Error('Missing parameters: id, databaseName, filePath');
-      await databaseService.restoreDatabase(id, databaseName, filePath, options);
-      return { success: true };
+      assertSafeDatabaseName(databaseName);
+      const resolved = resolveBackupPath(filePath);
+      const tables: string[] = Array.isArray(options?.tables)
+        ? options.tables.filter((name: any) => typeof name === 'string' && name.trim())
+        : [];
+      const sqlBackup = /\.(sql|txt)$/i.test(resolved);
+      if (tables.length && !sqlBackup) throw Error('该备份格式不支持按表恢复');
+      if (options?.dropExisting && !tables.length) throw Error('覆盖恢复需要先选择要恢复的表');
+
+      let target = resolved;
+      let tempFile = '';
+      try {
+        if (tables.length) {
+          tempFile = filterSqlBackupByTables(resolved, tables);
+          target = tempFile;
+        }
+        if (options?.dropExisting) {
+          await dropTablesBeforeRestore(id, databaseName, tables);
+        }
+        await databaseService.restoreDatabase(id, databaseName, target, options);
+        reportExportRows(options?.jobId, 1, 'restoring');
+        return { success: true };
+      } finally {
+        if (tempFile) {
+          try { fs.unlinkSync(tempFile); } catch { /* 临时文件可能已被清理 */ }
+        }
+      }
     }
 
     // /api/database/getStats

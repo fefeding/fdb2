@@ -243,9 +243,11 @@
                 <span class="badge bg-info">{{ props.connection.name }}</span>
               </div>
             </div>
-            <SqlExecutor 
+            <SqlQueryEditor
               :connection="props.connection"
               :database="''"
+              :height="360"
+              compact
             />
           </div>
         </div>
@@ -380,7 +382,7 @@ import { ref, computed, onMounted, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type { ConnectionEntity } from '@/typings/database';
 import { useConnectionStore } from '@/stores/connection';
-import SqlExecutor from './sql-executor.vue';
+import SqlQueryEditor from './sql-query-editor.vue';
 import { useI18n } from 'vue-i18n';
 import { modal } from '@/utils/modal';
 import { toast } from '@/utils/toast';
