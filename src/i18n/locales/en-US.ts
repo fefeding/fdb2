@@ -1142,6 +1142,8 @@ export default {
     confirmDrop: 'Are you sure you want to drop table "{table}"? Its structure and data will be deleted and cannot be undone.',
     tableDropped: 'Table dropped',
     exportedTo: 'Exported to {path}',
+    batchEdit: 'Batch edit',
+    exitBatch: 'Exit batch',
   },
   vscodeTableStructure: {
     editStructure: 'Edit table structure',

@@ -1491,7 +1491,11 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       }
       if (!where) throw Error('Missing parameters');
 
-      const sql = generateUpdateSQL(dataSource.options.type as string, table, data, where, dbService, database);
+      // 取列类型：Oracle 的日期列必须显式 TO_DATE/TO_TIMESTAMP，否则字符串字面量会报 ORA-01861。
+      const columnTypes = dataSource.options.type === 'oracle'
+        ? await getColumnTypeMap(dbService, dataSource, database, table)
+        : undefined;
+      const sql = generateUpdateSQL(dataSource.options.type as string, table, data, where, dbService, database, columnTypes);
       const result = await databaseService.executeQuery(id, sql, database);
       return { sql, result };
     }
@@ -1513,7 +1517,10 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       }
       if (!where) throw Error('Missing parameters');
 
-      const sql = generateDeleteSQL(dataSource.options.type as string, table, where, dbService, database);
+      const columnTypes = dataSource.options.type === 'oracle'
+        ? await getColumnTypeMap(dbService, dataSource, database, table)
+        : undefined;
+      const sql = generateDeleteSQL(dataSource.options.type as string, table, where, dbService, database, columnTypes);
       const result = await databaseService.executeQuery(id, sql, database);
       return { success: true, sql, result };
     }
@@ -1677,7 +1684,18 @@ function sqlTableRef(dbType: string, tableName: string, dbService: any, database
   return dbService.quoteIdentifier(tableName);
 }
 
-function generateInsertSQL(dbType: string, tableName: string, data: any, dbService: any, columns?: any[], database?: string): string {
+/** 列名大小写不敏感地取类型（Oracle 数据字典返回小写，调用方可能传大写） */
+function columnTypeOf(types: Record<string, string> | undefined, key: string): string | undefined {
+  if (!types) return undefined;
+  if (types[key] !== undefined) return types[key];
+  const lower = String(key).toLowerCase();
+  for (const name of Object.keys(types)) {
+    if (name.toLowerCase() === lower) return types[name];
+  }
+  return undefined;
+}
+
+export function generateInsertSQL(dbType: string, tableName: string, data: any, dbService: any, columns?: any[], database?: string): string {
   // 如果提供了列信息，过滤掉自增字段
   let filteredData = data;
   if (columns && columns.length > 0) {
@@ -1693,16 +1711,18 @@ function generateInsertSQL(dbType: string, tableName: string, data: any, dbServi
 
   const columnNames = Object.keys(filteredData);
   const values = Object.values(filteredData);
+  const columnTypes: Record<string, string> = {};
+  for (const col of columns || []) columnTypes[col.name] = col.type;
 
   const quotedColumns = columnNames.map(col => dbService.quoteIdentifier(col)).join(', ');
-  const quotedValues = values.map(val => formatValue(dbType, val)).join(', ');
+  const quotedValues = columnNames.map((col, i) => formatValue(dbType, values[i], columnTypeOf(columnTypes, col))).join(', ');
 
   return `INSERT INTO ${sqlTableRef(dbType, tableName, dbService, database)} (${quotedColumns}) VALUES (${quotedValues});`;
 }
 
-function generateUpdateSQL(dbType: string, tableName: string, data: any, where: any, dbService: any, database?: string): string {
+export function generateUpdateSQL(dbType: string, tableName: string, data: any, where: any, dbService: any, database?: string, columnTypes?: Record<string, string>): string {
   const setClause = Object.entries(data)
-    .map(([key, value]) => `${dbService.quoteIdentifier(key)} = ${formatValue(dbType, value)}`)
+    .map(([key, value]) => `${dbService.quoteIdentifier(key)} = ${formatValue(dbType, value, columnTypeOf(columnTypes, key))}`)
     .join(', ');
 
   const whereClause = Object.entries(where)
@@ -1710,7 +1730,7 @@ function generateUpdateSQL(dbType: string, tableName: string, data: any, where: 
       if (value === null || value === undefined) {
         return `${dbService.quoteIdentifier(key)} IS NULL`;
       }
-      return `${dbService.quoteIdentifier(key)} = ${formatValue(dbType, value)}`;
+      return `${dbService.quoteIdentifier(key)} = ${formatValue(dbType, value, columnTypeOf(columnTypes, key))}`;
     })
     .join(' AND ');
 
@@ -1723,13 +1743,13 @@ function generateUpdateSQL(dbType: string, tableName: string, data: any, where: 
   return `UPDATE ${tableRef} SET ${setClause} WHERE ${whereClause};`;
 }
 
-function generateDeleteSQL(dbType: string, tableName: string, where: any, dbService: any, database?: string): string {
+export function generateDeleteSQL(dbType: string, tableName: string, where: any, dbService: any, database?: string, columnTypes?: Record<string, string>): string {
   const whereClause = Object.entries(where)
     .map(([key, value]) => {
       if (value === null || value === undefined) {
         return `${dbService.quoteIdentifier(key)} IS NULL`;
       }
-      return `${dbService.quoteIdentifier(key)} = ${formatValue(dbType, value)}`;
+      return `${dbService.quoteIdentifier(key)} = ${formatValue(dbType, value, columnTypeOf(columnTypes, key))}`;
     })
     .join(' AND ');
 
@@ -1740,7 +1760,51 @@ function generateDeleteSQL(dbType: string, tableName: string, where: any, dbServ
   return `DELETE FROM ${tableRef} WHERE ${whereClause};`;
 }
 
-function formatValue(dbType: string, value: any): string {
+/**
+ * Oracle DATE/TIMESTAMP 列类型识别。
+ * getColumns 返回的 type 形如 `DATE(7)` / `TIMESTAMP(6)` / `TIMESTAMP(9) WITH TIME ZONE`。
+ * 只有确认是日期列才做 TO_DATE/TO_TIMESTAMP 转换，避免把 VARCHAR 中恰好长得像日期的
+ * 字符串误转成日期（Oracle 再隐式转回 VARCHAR 会按 NLS_DATE_FORMAT 改写成 `26-JUN-24`）。
+ */
+function isOracleDateTimeType(type?: string): boolean {
+  if (!type) return false;
+  return /^\s*(DATE|TIMESTAMP)\b/i.test(String(type));
+}
+
+/**
+ * Oracle 日期字面量：必须显式带格式掩码。
+ * 直接写 `'2024-06-26 15:37:00'` 会按默认 NLS_DATE_FORMAT(DD-MON-RR) 解析并报 ORA-01861。
+ * 支持前端/驱动回传的 `YYYY-MM-DD[ T]HH:mm:ss[.fff][Z]` 形式；解析不了就退回普通字符串，
+ * 保持原有报错语义，不静默改数据。
+ */
+function oracleDateLiteral(value: string, type?: string): string {
+  const s = String(value).trim();
+  const escaped = s.replace(/'/g, "''");
+  const m = escaped.match(/^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}:\d{2})(\.\d{1,9})?)?Z?$/);
+  if (!m) return `'${escaped}'`;
+  const [, date, time, frac] = m;
+  const literal = time ? `${date} ${time}${frac || ''}` : date;
+  const fmt = frac ? 'YYYY-MM-DD HH24:MI:SS.FF' : time ? 'YYYY-MM-DD HH24:MI:SS' : 'YYYY-MM-DD';
+  const fn = /^\s*TIMESTAMP\b/i.test(type || '') ? 'TO_TIMESTAMP' : 'TO_DATE';
+  return `${fn}('${literal}', '${fmt}')`;
+}
+
+/** 列类型缓存：批量提交逐行调用，避免每行都回查一次数据字典。 */
+const columnTypeCache = new Map<string, { types: Record<string, string>; ts: number }>();
+const COLUMN_TYPE_CACHE_TTL = 60_000;
+
+async function getColumnTypeMap(dbService: any, dataSource: any, database: string, table: string): Promise<Record<string, string>> {
+  const key = `${dataSource.options.type}::${database}::${table}`;
+  const hit = columnTypeCache.get(key);
+  if (hit && Date.now() - hit.ts < COLUMN_TYPE_CACHE_TTL) return hit.types;
+  const columns = await dbService.getColumns(dataSource, database, table);
+  const types: Record<string, string> = {};
+  for (const col of columns || []) types[col.name] = col.type;
+  columnTypeCache.set(key, { types, ts: Date.now() });
+  return types;
+}
+
+export function formatValue(dbType: string, value: any, columnType?: string): string {
   if (value === null || value === undefined) {
     return 'NULL';
   }
@@ -1750,6 +1814,12 @@ function formatValue(dbType: string, value: any): string {
   }
 
   if (value instanceof Date) {
+    if (dbType === 'oracle') {
+      // Date 对象一定是日期，无需列类型；用本地时间分量，与 oracle.service.ts 导出一致。
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const ts = `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())} ${pad(value.getHours())}:${pad(value.getMinutes())}:${pad(value.getSeconds())}`;
+      return `TO_TIMESTAMP('${ts}', 'YYYY-MM-DD HH24:MI:SS')`;
+    }
     if (dbType === 'postgres' || dbType === 'postgresql') {
       return `'${value.toISOString()}'`;
     } else if (dbType === 'sqlite') {
@@ -1770,6 +1840,11 @@ function formatValue(dbType: string, value: any): string {
       // 序列化失败时，作为普通字符串处理
       return `'${String(value).replace(/'/g, "''")}'`;
     }
+  }
+
+  // Oracle 日期列：显式 TO_DATE/TO_TIMESTAMP，杜绝 ORA-01861。
+  if (dbType === 'oracle' && isOracleDateTimeType(columnType) && typeof value === 'string') {
+    return oracleDateLiteral(value, columnType);
   }
 
   // 处理字符串（包括空字符串 ''）

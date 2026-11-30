@@ -219,6 +219,9 @@ export class WebViewProvider {
       vscode.Uri.joinPath(this.context.extensionUri, WEBVIEW_DIR, 'main.js')
     );
     const nonce = getNonce();
+    // 把 VSCode 显示语言注入 webview：前端 i18n 据此自动跟随，英文兜底。
+    // vscode.env.language 形如 zh-cn / zh-tw / en，前端以 zh 前缀判定中文。
+    const systemLocale = vscode.env.language || 'en';
 
     const csp = [
       `default-src 'none';`,
@@ -230,7 +233,7 @@ export class WebViewProvider {
     ].join(' ');
 
     panel.webview.html = `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="${escapeHtml(systemLocale)}">
 <head>
 <meta charset="utf-8" />
 <meta http-equiv="Content-Security-Policy" content="${csp}" />
@@ -239,7 +242,7 @@ export class WebViewProvider {
 </head>
 <body>
 <div id="app"></div>
-<script nonce="${nonce}">window.__PANEL_TYPE__ = ${JSON.stringify(panelType)};</script>
+<script nonce="${nonce}">window.__PANEL_TYPE__ = ${JSON.stringify(panelType)}; window.__SYSTEM_LOCALE__ = ${JSON.stringify(systemLocale)};</script>
 <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;

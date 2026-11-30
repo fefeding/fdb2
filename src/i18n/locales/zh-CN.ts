@@ -1148,6 +1148,8 @@ export default {
     confirmDrop: '确定删除表「{table}」吗？表结构与数据将一并删除且不可恢复。',
     tableDropped: '表已删除',
     exportedTo: '已导出到 {path}',
+    batchEdit: '批量编辑',
+    exitBatch: '退出批量',
   },
   vscodeTableStructure: {
     editStructure: '编辑表结构',

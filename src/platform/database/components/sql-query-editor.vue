@@ -894,9 +894,9 @@ watch(() => [props.connection?.id, props.database], ([connectionId, database]) =
   display: flex;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.5rem 1rem;
+  padding: 0.35rem 0.75rem;
   border: 1px solid var(--db-border-light);
-  border-radius: 8px;
+  border-radius: 6px;
   background: var(--db-surface);
   color: var(--db-text-body);
   font-size: 0.875rem;
@@ -906,34 +906,11 @@ watch(() => [props.connection?.id, props.database], ([connectionId, database]) =
 
 .query-controls button:hover:not(:disabled) {
   background: var(--db-bg-soft);
-  transform: translateY(-1px);
 }
 
 .query-controls button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-}
-
-.btn-run {
-  background: var(--db-accent-color) !important;
-  color: var(--db-on-accent) !important;
-  border: none !important;
-}
-
-.btn-run:hover:not(:disabled) {
-  background: #059669 !important;
-}
-
-.btn-format {
-  background: var(--db-info-color) !important;
-  color: var(--db-on-accent) !important;
-  border: none !important;
-}
-
-.btn-save {
-  background: #8b5cf6 !important;
-  color: var(--db-on-accent) !important;
-  border: none !important;
 }
 
 .database-select {

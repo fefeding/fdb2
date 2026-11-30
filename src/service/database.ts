@@ -186,9 +186,26 @@ export class DatabaseService {
 
   /**
    * 执行SQL查询
+   *
+   * 各传输通道的错误形态不统一：Vite dev 用 HTTP 200 + {ret:非0,msg}；Web 生产用
+   * HTTP 500（axios 直接 reject，真正 msg 在 error.response.data）；Electron/VSCode
+   * IPC 把错误伪装成 status 500 交给 base.request 抛出。这里统一收敛成 throw Error(msg)，
+   * 让 SQL 编辑器能拿到后端的真实错误（如 ORA-/MySQL 语法错误）并展示。
    */
   async executeQuery(connectionId: string, sql: string, databaseName?: string) {
-    return request('/api/database/executeQuery', { id: connectionId, sql, database: databaseName });
+    try {
+      const res: any = await request('/api/database/executeQuery', { id: connectionId, sql, database: databaseName });
+      // HTTP 200 但业务失败：base.request 不会抛，需在此主动识别
+      if (res && typeof res === 'object' && 'ret' in res && res.ret !== 0) {
+        throw new Error(res.msg || 'SQL执行失败');
+      }
+      return res;
+    } catch (error: any) {
+      // Web 生产 axios 对 HTTP 500 reject，后端 msg 在 response.data.msg 中
+      const backendMsg = error?.response?.data?.msg || error?.msg;
+      if (backendMsg) throw new Error(backendMsg);
+      throw error;
+    }
   }
 
   /** 本进程采集的慢查询 */
