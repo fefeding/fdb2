@@ -60,7 +60,7 @@ export class OracleService extends BaseDatabaseService {
    * Oracle 的"数据库"节点其实是 schema（getDatabases 返回 all_users 用户列表）。
    * 所有数据字典查询必须按该 schema 过滤（owner = :schema），而不是 owner = USER
    * （登录账号，通常是 SYSTEM）——否则点进 FDB2_TEST 看到的仍是 SYSTEM 的表。
-   * database 为空时回退 USER，兼容内部不带 schema 的调用（如 getDatabaseSize）。
+   * database 为空时回退 USER（Oracle 关键字），兼容内部不带 schema 的调用。
    */
   private schemaOf(database?: string): string {
     return (database || '').trim().toUpperCase() || 'USER';
@@ -200,16 +200,19 @@ export class OracleService extends BaseDatabaseService {
       FROM all_indexes i
       -- 索引名只在 schema 内唯一，必须同时限定 owner，否则跨 schema 同名索引会产生重复行。
       -- 用 join 去重（而非 DISTINCT），这样 ORDER BY 未出现在 SELECT 中的列也不会触发 ORA-01791。
+      -- 注意：oracledb 位置绑定按占位符出现次数计数（同名占位符出现两次也算两个），
+      -- 因此子查询里必须用第三个位置占位符并多传一个值，否则报 NJS-098（3 个占位符 / 2 个值）。
       JOIN all_ind_columns ic ON i.index_name = ic.index_name AND ic.index_owner = i.table_owner
       WHERE i.table_owner = :1
         AND i.table_name = :2
         AND i.index_name NOT IN (SELECT constraint_name
                                FROM all_constraints
-                               WHERE owner = :1 AND constraint_type = 'P')
+                               WHERE owner = :3 AND constraint_type = 'P')
       ORDER BY i.index_name, ic.column_position
     `, [
       this.schemaOf(database),
-      table.toUpperCase()
+      table.toUpperCase(),
+      this.schemaOf(database)
     ]);
 
     // 按索引名分组
@@ -266,12 +269,31 @@ export class OracleService extends BaseDatabaseService {
    * 获取Oracle数据库大小（用户schema大小）
    */
   async getDatabaseSize(dataSource: DataSource, database: string): Promise<number> {
-    const result = await this.dbQuery(dataSource, `
-      SELECT SUM(bytes) as "size"
-      FROM all_segments
-      WHERE owner = :1
-    `, [this.schemaOf(database)]);
-    return result[0]?.size || 0;
+    const owner = (database || '').trim().toUpperCase();
+    // Oracle 没有 ALL_SEGMENTS 视图（只有 USER_SEGMENTS / DBA_SEGMENTS），
+    // 且普通用户无权读 DBA_SEGMENTS。优先 DBA_SEGMENTS 精确查目标 schema，
+    // 权限不足时回退到 USER_SEGMENTS（读当前登录 schema）。
+    if (owner) {
+      try {
+        const result = await this.dbQuery(dataSource, `
+          SELECT NVL(SUM(bytes), 0) as "size"
+          FROM dba_segments
+          WHERE owner = :1
+        `, [owner]);
+        return Number(result[0]?.size) || 0;
+      } catch {
+        // 无 DBA 权限，回退
+      }
+    }
+    try {
+      const result = await this.dbQuery(dataSource, `
+        SELECT NVL(SUM(bytes), 0) as "size"
+        FROM user_segments
+      `);
+      return Number(result[0]?.size) || 0;
+    } catch {
+      return 0;
+    }
   }
 
   /**
@@ -279,17 +301,18 @@ export class OracleService extends BaseDatabaseService {
    */
   private async getTableStats(dataSource: DataSource, database: string, table: string): Promise<any> {
     try {
+      // 与 getTables 一致用 ALL_TABLES 的块统计估算大小，避免依赖不存在的 ALL_SEGMENTS
       const result = await this.dbQuery(dataSource, `
         SELECT
           num_rows as "rowcount",
-          (SELECT SUM(bytes) FROM all_segments WHERE owner = :1 AND segment_name = :2) as "datasize"
+          NVL(blocks, 0) * 8192 as "datasize"
         FROM all_tables
         WHERE owner = :1 AND table_name = :2
       `, [
         this.schemaOf(database),
         table.toUpperCase()
       ]);
-      
+
       // 注意：dbQuery 会把键名统一转小写，故这里读 lowercase 键名
       return {
         rowCount: result[0]?.rowcount || 0,
@@ -362,6 +385,38 @@ export class OracleService extends BaseDatabaseService {
   public qualifyTable(table: string, database?: string): string {
     const db = (database || '').trim();
     return db ? `${this.quoteIdentifier(db)}.${this.quoteIdentifier(table)}` : this.quoteIdentifier(table);
+  }
+
+  /**
+   * 复写基类的表数据查询：Oracle 的 database 是 schema，必须把表名限定为
+   * `"SCHEMA"."TABLE"`，否则登录账号（通常是 SYSTEM）下并不存在该表，
+   * 会报 ORA-00942 "table or view does not exist"。
+   * 同时经 dbQuery 把返回行的键名统一小写，与 getColumns 返回的列名及前端
+   * `row[column.name]` 的取值方式保持一致。
+   */
+  async getTableData(
+    dataSource: DataSource,
+    databaseName: string,
+    tableName: string,
+    page: number = 1,
+    pageSize: number = 100,
+    where?: string,
+    orderBy?: string
+  ): Promise<{ data: any[], total: number }> {
+    const qualifiedTable = this.qualifyTable(tableName, databaseName);
+    let query = `SELECT * FROM ${qualifiedTable}`;
+    if (where) query += ` WHERE ${where}`;
+    query += this.buildOrderByClause(orderBy);
+    const offset = (page - 1) * pageSize;
+    query += ` ${this.buildPaginationClause(pageSize, offset)}`;
+    const data = await this.dbQuery(dataSource, query);
+
+    let countQuery = `SELECT COUNT(*) as "total" FROM ${qualifiedTable}`;
+    if (where) countQuery += ` WHERE ${where}`;
+    const countResult = await this.dbQuery(dataSource, countQuery);
+    const total = Number(countResult[0]?.total) || 0;
+
+    return { data, total };
   }
 
   /**
