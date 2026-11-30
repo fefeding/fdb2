@@ -158,10 +158,10 @@
                   </div>
                 </div>
                 <div class="card-body">
-                  <!-- 统计区：字段数 / 行数 / 大小，仅展示后端返回了数据的项；
+                  <!-- 统计区：字段数 / 行数 / 大小 单行横排，仅展示后端返回了数据的项；
                        各数据库类型都能至少拿到其中一项（字段数来自元数据），不会再出现空白卡片 -->
                   <div class="table-stats">
-                    <div class="stat" v-if="tableStats(table).length">
+                    <template v-if="tableStats(table).length">
                       <span
                         v-for="item in tableStats(table)"
                         :key="item.label"
@@ -171,10 +171,8 @@
                         <span class="stat-label">{{ item.label }}</span>
                         <span class="stat-value">{{ item.value }}</span>
                       </span>
-                    </div>
-                    <div class="stat stat-empty" v-else>
-                      <span class="stat-label">{{ $t('databaseDetail.noStats') }}</span>
-                    </div>
+                    </template>
+                    <span v-else class="stat-label stat-empty">{{ $t('databaseDetail.noStats') }}</span>
                   </div>
                 </div>
               </div>
@@ -1345,55 +1343,55 @@ function handleExecuteSQL(sql: string) {
   text-overflow: ellipsis;
 }
 
-/* 卡片正文：标签在上、数值在下 */
+/* 卡片正文：一行横向统计条 */
 .card-body {
-  padding: 8px;
+  padding: 6px 8px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 8px;
-}
-
-.table-stats {
-  display: flex;
-  align-items: center;
-  gap: 1.25rem;
-  margin-bottom: 0;
-  flex-wrap: wrap;
-  min-width: 0;
-  /* 正文固定最小高度：各数据库类型的卡片高度一致，不会因某类型缺数据而塌成一条细线 */
-  min-height: 28px;
-}
-
-.stat {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
   gap: 0;
 }
 
-/* 卡片内单个统计项：标签与数值同一行紧凑排布（"字段 5  行数 1.2k  大小 16 KB"） */
-.stat-item {
+/* 统计条：所有项挤在一行（字段 5 · 行数 1.2k · 大小 16 KB），
+   不换行，避免窄卡片折成多行把高度撑起来；超出部分在卡片内裁切 */
+.table-stats {
+  display: flex;
+  align-items: baseline;
+  gap: 0.875rem;
+  margin-bottom: 0;
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+/* 单个统计项：标签与数值同行。限定在 .table-card 内，
+   避免命中顶部数据库统计区同名的 .stat-item（那边是大号数字右对齐） */
+.table-card .stat-item {
   display: inline-flex;
   align-items: baseline;
-  gap: 0.375rem;
+  gap: 0.25rem;
   white-space: nowrap;
+  min-width: 0;
 }
 
 /* 卡片内的统计字号覆盖（不影响顶部数据库统计的大号数字） */
 .table-card .stat-label {
   font-size: 0.6875rem;
   color: var(--db-text-muted);
+  flex-shrink: 0;
 }
 
 .table-card .stat-value {
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   font-weight: 600;
   color: var(--db-dark-color);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 没有任何统计项时的占位文案：弱化显示，而不是留空白条 */
-.table-card .stat-empty .stat-label {
+.table-card .stat-empty {
   font-style: italic;
   color: var(--db-text-faint);
 }
