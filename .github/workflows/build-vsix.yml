@@ -170,7 +170,10 @@ jobs:
   build-mac:
     needs: build-vsix
     if: startsWith(github.ref, 'refs/tags/')
-    runs-on: macos-latest
+    # macos-latest 指向 arm64(M1) runner，高峰期常因容量不足导致 job 拿不到 runner
+    # 而被取消（见 dbtool-v1.3.3）。改用容量更充足的 Intel runner；electron-builder
+    # 的 mac target 仍同时产出 x64 + arm64 的 dmg/zip，不受构建机架构影响。
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -192,10 +195,6 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --no-frozen-lockfile
-
-      - name: Install Rosetta (for x64 cross-compile)
-        run: softwareupdate --install-rosetta --agree-to-license
-        continue-on-error: true
 
       - name: Build Electron app
         env:
