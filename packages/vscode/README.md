@@ -1,5 +1,7 @@
 # Database Tool (fdb2) — Database Client & SQL Editor for VS Code
 
+[中文](README_zh.md) | English
+
 **A free, open-source database client for VS Code.** Connect to MySQL, PostgreSQL, SQLite, SQL Server, MongoDB, Oracle, ClickHouse, CockroachDB and SAP HANA; browse schemas, run SQL queries, edit table data and export CSV **without ever leaving VSCode**. One extension instead of a separate client for every database — a lightweight alternative to standalone tools such as DBeaver or Navicat.
 
 ![Database Tool (fdb2) database explorer and SQL editor running in VS Code](https://raw.githubusercontent.com/fefeding/fdb2/main/public/fdb2.png)
@@ -39,16 +41,6 @@
 | SAP HANA | native | `@sap/hana-client` (experimental) |
 
 Oracle and SQLite work out of the box in the published extension; SAP HANA still needs its native driver — see *Native drivers* below.
-
----
-
-## 🖼️ Screenshots
-
-The same `fdb2` web workbench runs inside the VS Code panel — connection browser, SQL editor and the sortable data grid, all without leaving the editor:
-
-![fdb2 workbench — connection overview and SQL editor](https://raw.githubusercontent.com/fefeding/fdb2/main/src/assets/images/theme/light/screen-1-1000x800.jpg)
-
-![fdb2 — table data grid with pagination and the database explorer tree](https://raw.githubusercontent.com/fefeding/fdb2/main/src/assets/images/theme/light/screen-2-1000x800.jpg)
 
 ---
 
@@ -208,14 +200,6 @@ npm rebuild
 **How do I connect to a database behind a VPN, private subnet or bastion host?** Add a `remote` connection pointing at an `fdb2` service that can reach the database. Schema browsing, SQL, DDL and data operations are then proxied over HTTP, and the database password stays on the remote service.
 
 **Is it free, open source, and does it need an account?** Free and MIT-licensed, no account required. Connection settings are stored locally in `~/.fdb2/connections.json` and shared with the desktop app by default.
-
----
-
-## 🇨🇳 中文说明
-
-`fdb2` 是一款免费开源的 **VS Code 数据库客户端 / 数据库管理工具 / SQL 编辑器**，支持 MySQL、PostgreSQL、SQLite、SQL Server、MongoDB、Oracle、ClickHouse、CockroachDB、SAP HANA 等 9 种以上数据库。功能包括：数据库连接管理、表结构与索引/外键浏览、SQL 查询、表格数据增删改查（分页、排序、条件过滤）、CSV 导出，以及通过 `remote` 远程代理连接内网数据库。连接配置保存在本地 `~/.fdb2/connections.json`，与桌面端共用。
-
-完整中文文档见 [README_zh.md](https://github.com/fefeding/fdb2/blob/main/README_zh.md)。
 
 ---
 
