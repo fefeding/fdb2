@@ -2,13 +2,14 @@
 
 [中文](README_zh.md) | English
 
-**A free, open-source database client for VS Code.** Connect to MySQL, PostgreSQL, SQLite, SQL Server, MongoDB, Oracle, ClickHouse, CockroachDB and SAP HANA; browse schemas, run SQL queries, edit table data and export CSV **without ever leaving VSCode**. One extension instead of a separate client for every database — a lightweight alternative to standalone tools such as DBeaver or Navicat.
+**A free, open-source database client for VS Code with AI chat integration.** Connect to MySQL, PostgreSQL, SQLite, SQL Server, MongoDB, Oracle, ClickHouse, CockroachDB and SAP HANA; browse schemas, run SQL queries, edit table data and export CSV **without ever leaving VSCode** — **and attach connections, databases or tables to your AI chat with one click so the AI can analyze real schemas and data**. One extension instead of a separate client for every database — a lightweight alternative to standalone tools such as DBeaver or Navicat.
 
 ![Database Tool (fdb2) database explorer and SQL editor running in VS Code](https://raw.githubusercontent.com/fefeding/fdb2/main/public/fdb2.png)
 
 - **SQL editor + database explorer in one place** — a native Activity Bar tree (Connection → Database → Table → Column) plus a full workbench webview.
 - **One client for 9+ databases** — SQL and NoSQL, see the supported databases table below.
 - **Data grid, not just a query console** — pagination, sorting, WHERE filters, insert/edit/delete rows and CSV export.
+- **AI-linked data analysis** — attach a connection, a database, or one/multiple tables to your AI chat with one click. The AI sees real schemas and sample rows and can call read-only tools to dig deeper (native LM tools in official VSCode, MCP in CodeBuddy), strictly scoped to the references you attached.
 - **Free & open source** — MIT licensed; connection settings stay on your machine in `~/.fdb2/connections.json`.
 - **Works with the desktop app** — the same `fdb2` UI and connection config are available as a [desktop app / CLI](https://github.com/fefeding/fdb2#readme) for Windows, macOS and Linux.
 
@@ -23,7 +24,7 @@
 - **SQL query** — A dedicated query panel that executes arbitrary SQL and renders results as a sortable, paginated table (`Ctrl/Cmd+Enter` to run).
 - **Data browsing & editing** — Paginated table data with WHERE filtering, row insert/edit/delete, and CSV export.
 - **Table structure** — Inspect columns, types, primary keys, indexes, foreign keys and relationships.
-- **Add to AI Chat** — One-click attach a connection, a database, or one/multiple tables to your AI chat as context, plus read-only `dbtool_*` tools (native LM tools or MCP) so the AI can query and analyze data within the attached scope.
+- **⭐ AI linkage (Add to AI Chat)** — One-click attach a connection, a database, or one/multiple tables to your AI chat as a reference chip / `@Database` context, plus 6 read-only `dbtool_*` tools so the AI can analyze real schemas, sample rows and query results. Only attached references are reachable; no credentials ever leave the backend.
 - **Supported databases** — 9+ engines in one client, see the table below.
 
 ---
@@ -147,24 +148,39 @@ Right-click tree items for context actions:
 
 | Node | Actions |
 | --- | --- |
-| Connection | Open Database Browser, New Query, Edit, Test Connection, Delete |
-| Table | Copy Table Name, Copy SELECT, View Data, View Structure |
+| Connection | Open Database Browser, New Query, Edit, Test Connection, Delete, **Add to AI Chat** |
+| Database | Backup / Restore, **Add to AI Chat** |
+| Table | Copy Table Name, Copy SELECT, View Data, View Structure, **Add to AI Chat** |
 
 > 💡 All commands are also available from the Command Palette; if the argument is not a tree node, a **quick pick** lets you choose the connection.
 
-### 11. Add to AI Chat (data analysis)
+### 11. ⭐ AI linkage: Add to AI Chat (data analysis)
 
-Right-click a connection / database / table in the Database Explorer (multiple tables can be selected at once) and choose **Add to AI Chat** (or click the inline `$(comment-discussion)` icon). You can also run `Database Tool: Add to AI Chat` from the Command Palette to pick a whole connection, a database, or multiple tables interactively. The workbench connection / database / table detail pages provide the same entry points.
+The headline capability: **bring database context straight into your AI chat so the AI understands real schemas and sample rows, then keeps digging with read-only queries** — no manual copying of `CREATE TABLE` statements or query dumps.
 
-The extension builds a Markdown context containing connection metadata (never passwords or tokens), table schemas, comments and a few sample rows, then injects it according to host capabilities:
+**Three steps**
 
-- **CodeBuddy / Trae**: added as an `@Database` context item;
-- **Native VSCode 1.105+**: written to a `.md` reference file and attached as a reference chip; 1.99–1.104 uses a tool reference chip;
-- **Cline / Continue / Roo Code / Cursor etc.**: focused input + paste or text prefill, never auto-sent.
+1. Right-click a connection / database / table in the Database Explorer and choose **Add to AI Chat** (or click the inline `$(comment-discussion)` icon); **multiple tables can be selected at once**. You can also run `Database Tool: Add to AI Chat` from the Command Palette to pick a whole connection, a database, or multiple tables interactively. The workbench connection / database / table detail pages provide the same entry points.
+2. The extension builds a Markdown context containing connection metadata (never passwords or tokens), table schemas, comments and a few sample rows, and injects it according to host capabilities:
+   - **Native VSCode 1.105+**: written to a `.md` reference file and attached as an `@filename` reference chip (1.99–1.104 uses a tool reference chip);
+   - **CodeBuddy / Trae**: added as an `@Database` context item;
+   - **Cline / Continue / Roo Code / Cursor etc.**: focused input + paste or text prefill, never auto-sent.
+3. Ask questions directly in the AI chat, for example:
+   - `Analyze the attached orders and users tables and explain why repeat purchase rate dropped in the last 30 days`
+   - `Write a SQL query counting orders by status based on the schema, then run it with dbtool_query`
+   - `Compare these tables' column designs and suggest index improvements`
 
-Six read-only tools are also exposed to the AI: `dbtool_attached`, `dbtool_list_databases`, `dbtool_list_tables`, `dbtool_describe_table`, `dbtool_sample_rows`, `dbtool_query`. Official VSCode uses `vscode.lm.registerTool`; CodeBuddy auto-registers a temporary MCP server; other hosts can run `Database Tool: Copy MCP Config`.
+**How the AI gets tools**
 
-**Safety**: only the explicitly attached connections/databases/tables are reachable; `dbtool_query` accepts a single read-only SQL statement (SELECT/WITH/EXPLAIN/SHOW/DESC/PRAGMA) and requires database- or connection-level attachment. Writes are rejected. The status bar shows the reference count; click it or run `Database Tool: Clear AI Chat Database References` to clear.
+| Host | Bridge | Notes |
+| --- | --- | --- |
+| Official VSCode | `vscode.lm.registerTool` native LM tools | No MCP configuration needed |
+| CodeBuddy | Auto-registers a temporary stdio MCP server (`dist/mcp.js`) | No persistent global config; `Database Tool: Copy MCP Config` also available |
+| Other AI editors | MCP config copied to clipboard | Paste into the editor's MCP settings once |
+
+Six read-only tools: `dbtool_attached` (call first to see attached references), `dbtool_list_databases`, `dbtool_list_tables`, `dbtool_describe_table`, `dbtool_sample_rows`, `dbtool_query` (single read-only SQL for statistical analysis).
+
+**Safety**: only the explicitly attached connections/databases/tables are reachable; `dbtool_query` accepts a single read-only SQL statement (SELECT/WITH/EXPLAIN/SHOW/DESC/PRAGMA) and requires database- or connection-level attachment. Writes are rejected, and neither context nor tools ever expose passwords or tokens. The status bar shows the reference count; click it or run `Database Tool: Clear AI Chat Database References` to clear.
 
 ---
 

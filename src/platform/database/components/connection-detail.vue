@@ -29,8 +29,8 @@
         <button class="btn btn-sm btn-outline-secondary" @click="editConnection">
           <i class="bi bi-pencil"></i> {{ $t('common.edit') }}
         </button>
-        <button v-if="vscodeChat && connection?.id" class="btn btn-sm btn-outline-success" @click="addToChat" title="添加到 AI 对话">
-          <i class="bi bi-stars"></i> 添加到 AI 对话
+        <button v-if="vscodeChat && connection?.id" class="btn btn-sm btn-outline-secondary" @click="addToChat" title="添加到 AI 对话">
+          <i class="bi bi-chat-dots"></i> 添加到 AI 对话
         </button>
       </div>
     </div>

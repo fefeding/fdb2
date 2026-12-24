@@ -86,8 +86,8 @@
         </div>
       </div>
       <div class="toolbar-right">
-        <button v-if="vscodeChat && connection?.id && table?.name" class="btn btn-outline-success btn-sm" @click="addToChat" title="添加到 AI 对话">
-          <i class="bi bi-stars"></i> 添加到 AI 对话
+        <button v-if="vscodeChat && connection?.id && table?.name" class="btn btn-outline-secondary btn-sm" @click="addToChat" title="添加到 AI 对话">
+          <i class="bi bi-chat-dots"></i> 添加到 AI 对话
         </button>
         <button class="btn btn-outline-warning btn-sm" @click="truncateTable" v-if="table?.rowCount">
           <i class="bi bi-trash"></i> {{ $t('tableDetail.truncateTable') }}

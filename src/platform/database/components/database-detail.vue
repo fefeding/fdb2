@@ -116,15 +116,15 @@
             <button class="btn btn-outline-secondary btn-sm" @click="handleRefreshDatabase">
               <i class="bi bi-arrow-clockwise"></i> {{ $t('common.refresh') }}
             </button>
-            <button v-if="vscodeChat && connection?.id && !chatSelectMode" class="btn btn-outline-success btn-sm" @click="addDatabaseToChat" title="把整个库添加到 AI 对话">
-              <i class="bi bi-stars"></i> 添加到 AI 对话
+            <button v-if="vscodeChat && connection?.id && !chatSelectMode" class="btn btn-outline-secondary btn-sm" @click="addDatabaseToChat" title="把整个库添加到 AI 对话">
+              <i class="bi bi-chat-dots"></i> 添加到 AI 对话
             </button>
-            <button v-if="vscodeChat && connection?.id" class="btn btn-outline-info btn-sm" @click="toggleChatSelectMode">
+            <button v-if="vscodeChat && connection?.id" class="btn btn-outline-secondary btn-sm" @click="toggleChatSelectMode">
               <i class="bi bi-check2-square"></i> {{ chatSelectMode ? '退出多选' : '多选表到对话' }}
             </button>
             <template v-if="vscodeChat && chatSelectMode">
               <button class="btn btn-outline-secondary btn-sm" @click="chatSelectedTables = tables.map(t => t.name)">全选</button>
-              <button class="btn btn-success btn-sm" :disabled="!chatSelectedTables.length" @click="addSelectedTablesToChat">
+              <button class="btn btn-outline-secondary btn-sm" :disabled="!chatSelectedTables.length" @click="addSelectedTablesToChat">
                 添加到 AI 对话 ({{ chatSelectedTables.length }})
               </button>
             </template>
@@ -169,8 +169,8 @@
                     </div>
                   </div>
                   <div class="table-actions">
-                    <button v-if="vscodeChat && !chatSelectMode && connection?.id" class="btn btn-sm btn-outline-success" @click.stop="addTableToChat(table.name)" title="添加到 AI 对话">
-                      <i class="bi bi-stars"></i>
+                    <button v-if="vscodeChat && !chatSelectMode && connection?.id" class="btn btn-sm btn-outline-secondary" @click.stop="addTableToChat(table.name)" title="添加到 AI 对话">
+                      <i class="bi bi-chat-dots"></i>
                     </button>
                     <button class="btn btn-sm btn-outline-primary" @click.stop="editTable(table)" :title="$t('common.edit')">
                       <i class="bi bi-pencil"></i>
@@ -1350,7 +1350,7 @@ function handleExecuteSQL(sql: string) {
 }
 
 .table-card.chat-selected {
-  border-color: var(--db-success-color, #198754);
+  border-color: var(--db-primary-color);
   background: var(--db-bg-soft);
 }
 
