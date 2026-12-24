@@ -6,10 +6,18 @@ import { DatabaseBridge } from './service/DatabaseBridge';
 import { DatabaseTreeProvider, DbTreeItem } from './providers/DatabaseTreeProvider';
 import { WebViewProvider } from './providers/WebViewProvider';
 import { isDocumentDb } from '../../../src/typings/database-types';
+import { pickTables } from '../../../src/platform/database/utils/table';
+import { DbChatContextBuilder } from './service/DbChatContextBuilder';
+import { ChatContextBridge } from './service/ChatContextBridge';
+import { DbChatTools } from './service/DbChatTools';
+import { dedupeRefs, type DbChatRef } from './service/chat-tools-core';
 
 let bridge: DatabaseBridge;
 let treeProvider: DatabaseTreeProvider;
 let webViewProvider: WebViewProvider;
+let chatBuilder: DbChatContextBuilder;
+let chatBridge: ChatContextBridge;
+let chatTools: DbChatTools;
 
 // 兜底：避免单个未捕获异常 / 未处理的 Promise 拒绝直接终止扩展宿主进程
 // （否则会导致调试宿主窗口关闭、所有 webview 面板丢失）。
@@ -79,14 +87,120 @@ function buildSelectSQL(type: string, database?: string, table?: string): string
   return `SELECT * FROM ${db}${quoteIdentifier(type, table || '')} LIMIT 100;`;
 }
 
+/** 树节点 / webview / 命令面板传入的引用参数统一解析为 DbChatRef[] */
+function toChatRefs(args: any[]): DbChatRef[] {
+  const refs: DbChatRef[] = [];
+  for (const arg of args) {
+    if (!arg || typeof arg !== 'object') continue;
+    const connectionId = arg.connectionId || (arg.ctx ? undefined : arg.id);
+    if (!connectionId || typeof connectionId !== 'string') continue;
+    // 连接节点（ctx=connection 或没有 database/table）表示整个连接
+    if (arg.ctx === 'connection' || (!arg.database && !arg.table)) {
+      refs.push({ connectionId });
+    } else if (arg.database) {
+      refs.push({ connectionId, database: arg.database, ...(arg.table ? { table: arg.table } : {}) });
+    }
+  }
+  return dedupeRefs(refs);
+}
+
+/** 把引用整理成上下文并注入 AI 对话，同时注册/提供只读分析工具。 */
+async function addRefsToChat(refs: DbChatRef[], extensionPath: string): Promise<void> {
+  const clean = dedupeRefs(refs);
+  if (clean.length === 0) {
+    vscode.window.showWarningMessage('请先在数据库树中选择连接、库或表。');
+    return;
+  }
+  try {
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: '正在整理数据库上下文…', cancellable: false },
+      async () => {
+        const built = await chatBuilder.build(clean);
+        const result = await chatTools.attach(built.refs, extensionPath);
+        await chatBridge.attachToChat(built, {
+          nativeTools: result.nativeTools,
+          mcpHint: result.mcpHint
+        });
+        vscode.window.showInformationMessage(`已将 ${built.refs.length} 个数据库引用添加到 AI 对话。`);
+      }
+    );
+  } catch (e: any) {
+    vscode.window.showErrorMessage(`添加到 AI 对话失败：${e?.message || String(e)}`);
+  }
+}
+
+/** 命令面板 / 无树选中时的交互式选择：连接 → 整个连接 / 库 / 多选表 */
+async function pickChatRefs(): Promise<DbChatRef[]> {
+  const conns = (await bridge.call<any[]>('/api/database/getConnections')) || [];
+  if (conns.length === 0) {
+    vscode.window.showWarningMessage('请先添加数据库连接。');
+    return [];
+  }
+  const connPick = await vscode.window.showQuickPick(
+    conns.map((c) => ({
+      label: c.name,
+      description: `${(c.type || '').toUpperCase()} ${c.host || ''}${c.port ? ':' + c.port : ''}`,
+      conn: c
+    })),
+    { placeHolder: '选择要添加到 AI 对话的数据库连接' }
+  );
+  if (!connPick) return [];
+  const connectionId = String(connPick.conn.id);
+
+  const scopePick = await vscode.window.showQuickPick(
+    [
+      { label: '整个连接（所有库）', value: 'connection' },
+      { label: '选择数据库', value: 'database' },
+      { label: '选择多个表', value: 'tables' },
+    ],
+    { placeHolder: '选择添加到 AI 对话的范围' }
+  );
+  if (!scopePick) return [];
+  if (scopePick.value === 'connection') return [{ connectionId }];
+
+  const dbs = (await bridge.call<any[]>('/api/database/getDatabases', { id: connectionId })) || [];
+  const dbNames = dbs.map((d) => (typeof d === 'string' ? d : d?.name)).filter(Boolean);
+  if (dbNames.length === 0) {
+    vscode.window.showWarningMessage('该连接下没有可用的数据库。');
+    return [];
+  }
+  const dbPick = await vscode.window.showQuickPick(dbNames, { placeHolder: '选择数据库' });
+  if (!dbPick) return [];
+  if (scopePick.value === 'database') return [{ connectionId, database: dbPick }];
+
+  const tables = (await bridge.call<any[]>('/api/database/getTables', { id: connectionId, database: dbPick })) || [];
+  const picked = pickTables(tables);
+  if (picked.length === 0) {
+    vscode.window.showWarningMessage('该库下没有可用的表。');
+    return [];
+  }
+  const tablePicks = await vscode.window.showQuickPick(
+    picked.map((t) => ({ label: t.name, description: [t.rowCount !== undefined ? `${t.rowCount} 行` : '', t.comment || ''].filter(Boolean).join(' · ') })),
+    { canPickMany: true, placeHolder: '选择要添加到 AI 对话的表（可多选）' }
+  );
+  if (!tablePicks || tablePicks.length === 0) return [];
+  return tablePicks.map((t) => ({ connectionId, database: dbPick, table: t.label }));
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   bridge = new DatabaseBridge();
   treeProvider = new DatabaseTreeProvider(bridge);
   webViewProvider = new WebViewProvider(context, bridge, treeProvider);
+  chatBuilder = new DbChatContextBuilder(bridge);
+  chatBridge = new ChatContextBridge();
+  chatTools = new DbChatTools(bridge);
+
+  const chatOutput = vscode.window.createOutputChannel('fdb2 AI Chat');
+  context.subscriptions.push(chatOutput);
+  chatBridge.log = (line) => chatOutput.appendLine(line);
+  chatTools.log = (line) => chatOutput.appendLine(line);
+  webViewProvider.onAddToChat = (refs) => void addRefsToChat(refs, context.extensionPath);
+  context.subscriptions.push(chatBridge, chatTools);
 
   const treeView = vscode.window.createTreeView('databaseExplorer', {
     treeDataProvider: treeProvider,
-    showCollapseAll: true
+    showCollapseAll: true,
+    canSelectMany: true
   });
   context.subscriptions.push(treeView);
 
@@ -250,6 +364,23 @@ export function activate(context: vscode.ExtensionContext): void {
     await vscode.env.clipboard.writeText(sql);
     vscode.window.showInformationMessage('已复制 SELECT 语句。');
   });
+
+  // 「添加到 AI 对话」：树右键/单选/多选传入 DbTreeItem[]，命令面板无参则走交互式选择
+  register('dbtool.addToChat', async (arg?: any, ...rest: any[]) => {
+    const args = Array.isArray(arg) ? arg : arg ? [arg] : [];
+    // 多选上下文菜单的第一个参数为选中项数组，第二个参数为被点击项
+    let refs = toChatRefs(args);
+    if (refs.length === 0 && rest[0]) refs = toChatRefs([rest[0]]);
+    if (refs.length === 0 && args.length === 0) refs = await pickChatRefs();
+    await addRefsToChat(refs, context.extensionPath);
+  });
+
+  register('dbtool.clearChatContext', async () => {
+    await chatTools.clear();
+    vscode.window.showInformationMessage('已清除 AI 对话中的数据库引用。');
+  });
+
+  register('dbtool.copyMcpConfig', () => chatTools.copyConfig(context.extensionPath));
 
   // 首次激活时刷新树（加载已保存的连接）
   treeProvider.refresh();

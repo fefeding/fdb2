@@ -23,6 +23,7 @@
 - **SQL query** — A dedicated query panel that executes arbitrary SQL and renders results as a sortable, paginated table (`Ctrl/Cmd+Enter` to run).
 - **Data browsing & editing** — Paginated table data with WHERE filtering, row insert/edit/delete, and CSV export.
 - **Table structure** — Inspect columns, types, primary keys, indexes, foreign keys and relationships.
+- **Add to AI Chat** — One-click attach a connection, a database, or one/multiple tables to your AI chat as context, plus read-only `dbtool_*` tools (native LM tools or MCP) so the AI can query and analyze data within the attached scope.
 - **Supported databases** — 9+ engines in one client, see the table below.
 
 ---
@@ -150,6 +151,20 @@ Right-click tree items for context actions:
 | Table | Copy Table Name, Copy SELECT, View Data, View Structure |
 
 > 💡 All commands are also available from the Command Palette; if the argument is not a tree node, a **quick pick** lets you choose the connection.
+
+### 11. Add to AI Chat (data analysis)
+
+Right-click a connection / database / table in the Database Explorer (multiple tables can be selected at once) and choose **Add to AI Chat** (or click the inline `$(comment-discussion)` icon). You can also run `Database Tool: Add to AI Chat` from the Command Palette to pick a whole connection, a database, or multiple tables interactively. The workbench connection / database / table detail pages provide the same entry points.
+
+The extension builds a Markdown context containing connection metadata (never passwords or tokens), table schemas, comments and a few sample rows, then injects it according to host capabilities:
+
+- **CodeBuddy / Trae**: added as an `@Database` context item;
+- **Native VSCode 1.105+**: written to a `.md` reference file and attached as a reference chip; 1.99–1.104 uses a tool reference chip;
+- **Cline / Continue / Roo Code / Cursor etc.**: focused input + paste or text prefill, never auto-sent.
+
+Six read-only tools are also exposed to the AI: `dbtool_attached`, `dbtool_list_databases`, `dbtool_list_tables`, `dbtool_describe_table`, `dbtool_sample_rows`, `dbtool_query`. Official VSCode uses `vscode.lm.registerTool`; CodeBuddy auto-registers a temporary MCP server; other hosts can run `Database Tool: Copy MCP Config`.
+
+**Safety**: only the explicitly attached connections/databases/tables are reachable; `dbtool_query` accepts a single read-only SQL statement (SELECT/WITH/EXPLAIN/SHOW/DESC/PRAGMA) and requires database- or connection-level attachment. Writes are rejected. The status bar shows the reference count; click it or run `Database Tool: Clear AI Chat Database References` to clear.
 
 ---
 

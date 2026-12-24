@@ -74,16 +74,36 @@ async function build() {
     target: 'node16'
   });
 
+  // MCP stdio 入口：供 CodeBuddy / 其它支持 MCP 的 AI 编辑器拉起，
+  // 直接复用 db_tool 的 handleDatabaseRoutes 分析已添加到对话的库/表。
+  const mcp = await esbuild.context({
+    ...base,
+    entryPoints: [path.join(__dirname, 'src', 'mcp-entry.ts')],
+    outfile: path.join(__dirname, 'dist', 'mcp.js'),
+    external: [
+      'oracledb',
+      'better-sqlite3',
+      'sqlite3',
+      '@sap/hana-client'
+    ],
+    banner: {
+      js: "try { require('reflect-metadata'); } catch (e) {}"
+    },
+    format: 'cjs',
+    platform: 'node',
+    target: 'node16'
+  });
+
   if (watch) {
-    await ctx.watch();
+    await Promise.all([ctx.watch(), mcp.watch()]);
     console.log('[esbuild] watching for changes… (press Ctrl+C to stop)');
     console.log('[esbuild] 调试：在 VSCode 中按 F5 选择 "Run Extension (watch)"；');
     console.log('[esbuild] 改代码后在扩展开发宿主窗口按 Ctrl/Cmd+R 刷新即可生效。');
     return;
   }
 
-  await ctx.rebuild();
-  await ctx.dispose();
+  await Promise.all([ctx.rebuild(), mcp.rebuild()]);
+  await Promise.all([ctx.dispose(), mcp.dispose()]);
   if (production) copyNativeDrivers();
   console.log('[esbuild] build complete.');
 }

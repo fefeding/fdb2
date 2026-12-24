@@ -29,6 +29,9 @@
         <button class="btn btn-sm btn-outline-secondary" @click="editConnection">
           <i class="bi bi-pencil"></i> {{ $t('common.edit') }}
         </button>
+        <button v-if="vscodeChat && connection?.id" class="btn btn-sm btn-outline-success" @click="addToChat" title="添加到 AI 对话">
+          <i class="bi bi-stars"></i> 添加到 AI 对话
+        </button>
       </div>
     </div>
 
@@ -388,8 +391,14 @@ import { modal } from '@/utils/modal';
 import { toast } from '@/utils/toast';
 import { DatabaseService } from '@/service/database';
 import { saveTextFile } from '@/utils/download';
+import { vscodeAddToChat, vscodeIsChatAvailable } from '@/platform/vscode/chat';
 
 const { t } = useI18n();
+const vscodeChat = vscodeIsChatAvailable();
+
+function addToChat() {
+  if (props.connection?.id) vscodeAddToChat([{ connectionId: props.connection.id }]);
+}
 
 const router = useRouter();
 

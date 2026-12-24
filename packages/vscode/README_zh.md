@@ -23,6 +23,7 @@
 - **SQL 查询** —— 独立查询面板，可执行任意 SQL 并以可排序、分页的表格展示结果（`Ctrl/Cmd+Enter` 执行）。
 - **数据浏览与编辑** —— 分页表格数据，支持 WHERE 过滤、行插入 / 编辑 / 删除和 CSV 导出。
 - **表结构** —— 查看列、类型、可空性、默认值、主键、注释，以及索引、外键和关系。
+- **添加到 AI 对话** —— 一键把整个连接、某个库或单/多个表作为上下文加入 AI 对话框，并暴露只读 `dbtool_*` 工具（原生 LM 工具或 MCP）让 AI 继续查询分析数据，严格限定在已添加引用范围内。
 - **支持 9+ 数据库** —— 一个客户端覆盖 9 种以上引擎，见下表。
 
 ---
@@ -151,6 +152,20 @@ webview 内的左侧树在编辑器中已隐藏 —— 所有导航都由**原�
 | 表 | Copy Table Name、Copy SELECT、View Data、View Structure |
 
 > 💡 所有命令也可从命令面板调用；如果参数不是树节点，会弹出**快速选择**让你挑选连接。
+
+### 11. 添加到 AI 对话（数据分析）
+
+在左侧数据库树中右键连接 / 库 / 表节点（支持多选多个表），选择 **添加到 AI 对话**（或点击行内的 `$(comment-discussion)` 图标）；也可运行命令面板 `Database Tool: Add to AI Chat` 交互式选择整个连接、单个库或多个表。工作台的连接 / 库 / 表详情页同样提供入口。
+
+插件会把连接元数据（不含密码/令牌）、表结构、字段注释与少量样例数据整理成 Markdown 上下文，按宿主能力注入 AI 对话框：
+
+- **CodeBuddy / Trae**：以 `@Database` 上下文项加入输入框；
+- **原生 VSCode 1.105+**：生成 `.md` 引用文件，以引用 chip 加入输入框；1.99–1.104 使用工具引用 chip；
+- **Cline / Continue / Roo Code / Cursor 等**：聚焦输入框后粘贴或预填文本，不自动发送。
+
+同时向 AI 暴露 6 个只读工具：`dbtool_attached`、`dbtool_list_databases`、`dbtool_list_tables`、`dbtool_describe_table`、`dbtool_sample_rows`、`dbtool_query`。官方 VSCode 通过 `vscode.lm.registerTool` 注册；CodeBuddy 自动注册临时 MCP server；其它宿主可用 `Database Tool: Copy MCP Config` 复制配置。
+
+**安全边界**：仅能访问用户显式添加的连接/库/表；`dbtool_query` 仅允许单条只读 SQL（SELECT/WITH/EXPLAIN/SHOW/DESC/PRAGMA），且需添加整个连接或整个库；写操作会被拒绝。状态栏显示当前引用数，点击或运行 `Database Tool: Clear AI Chat Database References` 可清除。
 
 ---
 

@@ -116,6 +116,18 @@
             <button class="btn btn-outline-secondary btn-sm" @click="handleRefreshDatabase">
               <i class="bi bi-arrow-clockwise"></i> {{ $t('common.refresh') }}
             </button>
+            <button v-if="vscodeChat && connection?.id && !chatSelectMode" class="btn btn-outline-success btn-sm" @click="addDatabaseToChat" title="把整个库添加到 AI 对话">
+              <i class="bi bi-stars"></i> 添加到 AI 对话
+            </button>
+            <button v-if="vscodeChat && connection?.id" class="btn btn-outline-info btn-sm" @click="toggleChatSelectMode">
+              <i class="bi bi-check2-square"></i> {{ chatSelectMode ? '退出多选' : '多选表到对话' }}
+            </button>
+            <template v-if="vscodeChat && chatSelectMode">
+              <button class="btn btn-outline-secondary btn-sm" @click="chatSelectedTables = tables.map(t => t.name)">全选</button>
+              <button class="btn btn-success btn-sm" :disabled="!chatSelectedTables.length" @click="addSelectedTablesToChat">
+                添加到 AI 对话 ({{ chatSelectedTables.length }})
+              </button>
+            </template>
           </div>
           
           <!-- 加载状态 -->
@@ -133,11 +145,19 @@
                 v-for="table in tables"
                 :key="table.name"
                 class="table-card"
-                @click="selectTable(table)"
+                :class="{ 'chat-selected': chatSelectMode && chatSelectedTables.includes(table.name) }"
+                @click="onTableCardClick(table)"
               >
                 <div class="card-header">
                   <div class="table-icon">
                     <i class="bi bi-table"></i>
+                    <input
+                      v-if="vscodeChat && chatSelectMode"
+                      type="checkbox"
+                      class="form-check-input ms-1"
+                      :checked="chatSelectedTables.includes(table.name)"
+                      @click.stop="toggleChatTable(table.name)"
+                    />
                   </div>
                   <div class="table-info">
                     <div class="table-name-wrapper">
@@ -149,6 +169,9 @@
                     </div>
                   </div>
                   <div class="table-actions">
+                    <button v-if="vscodeChat && !chatSelectMode && connection?.id" class="btn btn-sm btn-outline-success" @click.stop="addTableToChat(table.name)" title="添加到 AI 对话">
+                      <i class="bi bi-stars"></i>
+                    </button>
                     <button class="btn btn-sm btn-outline-primary" @click.stop="editTable(table)" :title="$t('common.edit')">
                       <i class="bi bi-pencil"></i>
                     </button>
@@ -509,6 +532,7 @@ import { modal } from '@/utils/modal';
 import { toast } from '@/utils/toast';
 import { DatabaseService } from '@/service/database';
 import { isDocumentDb, nounOf } from '@/typings/database-types';
+import { vscodeAddToChat, vscodeIsChatAvailable } from '@/platform/vscode/chat';
 
 // Props
 const props = defineProps<{
@@ -532,6 +556,46 @@ const emit = defineEmits<{
 
 const databaseService = new DatabaseService();
 const { t } = useI18n();
+const vscodeChat = vscodeIsChatAvailable();
+const chatSelectMode = ref(false);
+const chatSelectedTables = ref<string[]>([]);
+
+function toggleChatSelectMode() {
+  chatSelectMode.value = !chatSelectMode.value;
+  chatSelectedTables.value = [];
+}
+function toggleChatTable(name: string) {
+  const i = chatSelectedTables.value.indexOf(name);
+  if (i >= 0) chatSelectedTables.value.splice(i, 1);
+  else chatSelectedTables.value.push(name);
+}
+function onTableCardClick(table: TableEntity) {
+  if (chatSelectMode.value) toggleChatTable(table.name);
+  else selectTable(table);
+}
+function addDatabaseToChat() {
+  if (props.connection?.id) {
+    vscodeAddToChat([{ connectionId: props.connection.id, database: props.database }]);
+  }
+}
+function addTableToChat(table: string) {
+  if (props.connection?.id) {
+    vscodeAddToChat([{ connectionId: props.connection.id, database: props.database, table }]);
+  }
+}
+function addSelectedTablesToChat() {
+  if (props.connection?.id && chatSelectedTables.value.length) {
+    vscodeAddToChat(
+      chatSelectedTables.value.map((table) => ({
+        connectionId: props.connection!.id!,
+        database: props.database,
+        table,
+      }))
+    );
+  }
+  chatSelectMode.value = false;
+  chatSelectedTables.value = [];
+}
 // 文档型（MongoDB）：隐藏视图/存储过程等关系型专属能力，术语改为集合/文档
 const isDocDb = computed(() => isDocumentDb((props.connection as any)?.type));
 const tableNoun = computed(() => nounOf((props.connection as any)?.type, 'table'));
@@ -1283,6 +1347,11 @@ function handleExecuteSQL(sql: string) {
   border-color: var(--db-primary-color);
   background: var(--db-bg-soft);
   box-shadow: none;
+}
+
+.table-card.chat-selected {
+  border-color: var(--db-success-color, #198754);
+  background: var(--db-bg-soft);
 }
 
 .card-header {

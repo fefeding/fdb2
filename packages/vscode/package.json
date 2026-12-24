@@ -74,6 +74,9 @@
     "onCommand:dbtool.copySelectSQL",
     "onCommand:dbtool.backupDatabase",
     "onCommand:dbtool.restoreDatabase",
+    "onCommand:dbtool.addToChat",
+    "onCommand:dbtool.clearChatContext",
+    "onCommand:dbtool.copyMcpConfig",
     "onCommand:dbtool.rate"
   ],
   "contributes": {
@@ -190,6 +193,22 @@
         "category": "%dbtool.category%"
       },
       {
+        "command": "dbtool.addToChat",
+        "title": "%command.addToChat.title%",
+        "icon": "$(comment-discussion)",
+        "category": "%dbtool.category%"
+      },
+      {
+        "command": "dbtool.clearChatContext",
+        "title": "%command.clearChatContext.title%",
+        "category": "%dbtool.category%"
+      },
+      {
+        "command": "dbtool.copyMcpConfig",
+        "title": "%command.copyMcpConfig.title%",
+        "category": "%dbtool.category%"
+      },
+      {
         "command": "dbtool.rate",
         "title": "%command.rate.title%",
         "category": "%dbtool.category%"
@@ -206,9 +225,24 @@
           "command": "dbtool.refreshConnections",
           "when": "view == databaseExplorer",
           "group": "navigation"
+        },
+        {
+          "command": "dbtool.addToChat",
+          "when": "view == databaseExplorer",
+          "group": "navigation"
         }
       ],
       "view/item/context": [
+        {
+          "command": "dbtool.addToChat",
+          "when": "view == databaseExplorer && (viewItem == connection || viewItem == database || viewItem == table)",
+          "group": "inline@1"
+        },
+        {
+          "command": "dbtool.addToChat",
+          "when": "view == databaseExplorer && (viewItem == connection || viewItem == database || viewItem == table)",
+          "group": "chat@1"
+        },
         {
           "command": "dbtool.backupDatabase",
           "when": "view == databaseExplorer && (viewItem == connection || viewItem == database)",
@@ -276,6 +310,106 @@
         }
       ]
     },
+    "languageModelTools": [
+      {
+        "name": "dbtool_attached",
+        "displayName": "fdb2: attached database references",
+        "modelDescription": "List the database connections, databases and tables the user explicitly attached to this conversation. Call this first. No side effects.",
+        "canBeReferencedInPrompt": true,
+        "toolReferenceName": "dbtoolAttached",
+        "icon": "$(database)",
+        "when": "dbtool.chatBound",
+        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+      },
+      {
+        "name": "dbtool_list_databases",
+        "displayName": "fdb2: list databases",
+        "modelDescription": "List databases of an attached connection. Requires the whole connection to be attached.",
+        "canBeReferencedInPrompt": true,
+        "toolReferenceName": "dbtoolDatabases",
+        "icon": "$(database)",
+        "when": "dbtool.chatBound",
+        "inputSchema": {
+          "type": "object",
+          "properties": { "connectionId": { "type": "string" } },
+          "required": ["connectionId"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "dbtool_list_tables",
+        "displayName": "fdb2: list tables",
+        "modelDescription": "List tables and row counts in an attached database. No side effects.",
+        "canBeReferencedInPrompt": true,
+        "toolReferenceName": "dbtoolTables",
+        "icon": "$(table)",
+        "when": "dbtool.chatBound",
+        "inputSchema": {
+          "type": "object",
+          "properties": { "connectionId": { "type": "string" }, "database": { "type": "string" } },
+          "required": ["connectionId", "database"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "dbtool_describe_table",
+        "displayName": "fdb2: describe table",
+        "modelDescription": "Read columns, types, primary keys and indexes of an attached table. No side effects.",
+        "canBeReferencedInPrompt": true,
+        "toolReferenceName": "dbtoolDescribe",
+        "icon": "$(list-unordered)",
+        "when": "dbtool.chatBound",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "connectionId": { "type": "string" },
+            "database": { "type": "string" },
+            "table": { "type": "string" }
+          },
+          "required": ["connectionId", "database", "table"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "dbtool_sample_rows",
+        "displayName": "fdb2: sample rows",
+        "modelDescription": "Read a small page of sample rows (or documents for MongoDB) from an attached table. No side effects.",
+        "canBeReferencedInPrompt": true,
+        "toolReferenceName": "dbtoolSample",
+        "icon": "$(table)",
+        "when": "dbtool.chatBound",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "connectionId": { "type": "string" },
+            "database": { "type": "string" },
+            "table": { "type": "string" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 20 }
+          },
+          "required": ["connectionId", "database", "table"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "dbtool_query",
+        "displayName": "fdb2: read-only SQL query",
+        "modelDescription": "Run a single read-only SQL query (SELECT/WITH/EXPLAIN/SHOW/DESC/PRAGMA) on an attached connection or database. Requires database-level or connection-level attachment. Writes are rejected.",
+        "canBeReferencedInPrompt": true,
+        "toolReferenceName": "dbtoolQuery",
+        "icon": "$(terminal)",
+        "when": "dbtool.chatBound",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "connectionId": { "type": "string" },
+            "database": { "type": "string" },
+            "sql": { "type": "string" }
+          },
+          "required": ["connectionId", "sql"],
+          "additionalProperties": false
+        }
+      }
+    ],
     "keybindings": [
       {
         "command": "dbtool.openCommandPalette",

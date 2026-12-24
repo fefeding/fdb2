@@ -13,6 +13,8 @@ export class WebViewProvider {
   private panels = new Map<string, vscode.WebviewPanel>();
   // 面板就绪（webview 发来 'ready'）后需要下发的初始化消息
   private pending = new WeakMap<vscode.WebviewPanel, any>();
+  /** webview 工作台点击「添加到 AI 对话」时回调宿主处理 */
+  onAddToChat?: (refs: any[]) => void;
 
   constructor(
     private context: vscode.ExtensionContext,
@@ -459,6 +461,11 @@ export class WebViewProvider {
         case 'refreshTree':
           this.tree.refresh();
           return;
+        case 'addToChat': {
+          const refs = Array.isArray(message.data?.refs) ? message.data.refs : [];
+          this.onAddToChat?.(refs);
+          return;
+        }
         case 'close':
           panel.dispose();
           return;

@@ -30,7 +30,8 @@ export type WebviewMessage =
   // 文件通道：webview 内 <a download> 不落盘，统一由宿主 showSaveDialog + workspace.fs 写文件
   | { command: 'saveFile'; id: number; data: { filename: string; content?: string; base64?: string; filters?: Record<string, string[]> } }
   | { command: 'openPath'; data: { path: string; reveal?: boolean } }
-  | { command: 'showExportedFile'; data: { path: string } };
+  | { command: 'showExportedFile'; data: { path: string } }
+  | { command: 'addToChat'; data: { refs: Array<{ connectionId: string; database?: string; table?: string }> } };
 
 /** 宿主发送给 Webview 的消息 */
 export type HostMessage =

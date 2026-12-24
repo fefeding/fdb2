@@ -86,6 +86,9 @@
         </div>
       </div>
       <div class="toolbar-right">
+        <button v-if="vscodeChat && connection?.id && table?.name" class="btn btn-outline-success btn-sm" @click="addToChat" title="添加到 AI 对话">
+          <i class="bi bi-stars"></i> 添加到 AI 对话
+        </button>
         <button class="btn btn-outline-warning btn-sm" @click="truncateTable" v-if="table?.rowCount">
           <i class="bi bi-trash"></i> {{ $t('tableDetail.truncateTable') }}
         </button>
@@ -406,6 +409,7 @@ import { isVSCode, isElectron, isBrowser } from '@/base/detect';
 import { isVscodeWebview, vscodePickSaveFolder, vscodeSaveFile, vscodeNotifyExported } from '@/platform/vscode/rpc';
 import { electronPickSaveFolder, electronShowItemInFolder } from '@/utils/electron-files';
 import { pickExportSaveTarget, writeExportFile, type ExportSaveTarget } from '@/utils/download';
+import { vscodeAddToChat, vscodeIsChatAvailable } from '@/platform/vscode/chat';
 
 /**
  * 桌面端（VSCode / Electron）导出前让用户选择保存目录；Web 端改用保存文件对话框，中间文件放隔离临时目录。
@@ -474,6 +478,13 @@ const props = defineProps<{
     error?: string;
   };
 }>();
+
+const vscodeChat = vscodeIsChatAvailable();
+function addToChat() {
+  if (props.connection?.id && props.table?.name) {
+    vscodeAddToChat([{ connectionId: props.connection.id, database: props.database, table: props.table.name }]);
+  }
+}
 
 // Emits
 const emit = defineEmits<{
