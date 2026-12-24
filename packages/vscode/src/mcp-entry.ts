@@ -16,7 +16,7 @@ import { readAttachments } from './service/chat-attachments';
 import { CHAT_TOOL_DEFINITIONS, runChatTool } from './service/chat-tools-core';
 
 const SERVER_NAME = 'fdb2';
-const SERVER_VERSION = '1.3.3';
+const SERVER_VERSION = '1.3.4';
 /** 兼容 initialize 握手与新版逐请求 _meta 双时代协议 */
 const PROTOCOL_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28'];
 
