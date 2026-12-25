@@ -2,14 +2,14 @@
 
 [English](README.md) | 中文
 
-**免费开源的 VS Code 数据库客户端，支持与 AI 对话联动分析数据。** 可连接 MySQL、PostgreSQL、SQLite、SQL Server、MongoDB、Oracle、ClickHouse、CockroachDB 和 SAP HANA；无需离开 VSCode 即可浏览库表结构、执行 SQL 查询、编辑表数据并导出 CSV，**还能一键把连接 / 库 / 表加入 AI 对话，让 AI 结合真实结构与数据直接查询分析**。一个扩展替代每种数据库各装一个客户端，是 DBeaver、Navicat 等独立工具的轻量级替代品。
+**免费开源的 VS Code 数据库客户端，支持与 AI 对话联动分析数据。** 可连接 MySQL、PostgreSQL、SQLite、SQL Server、MongoDB、Oracle、ClickHouse、CockroachDB 和 SAP HANA；无需离开 VSCode 即可浏览库表结构、执行 SQL 查询、编辑表数据并导出 CSV，**还能一键把连接 / 库 / 表加入 AI 对话，让 AI 按需调用工具读取真实结构与数据并直接查询分析**。一个扩展替代每种数据库各装一个客户端，是 DBeaver、Navicat 等独立工具的轻量级替代品。
 
 ![Database Tool (fdb2) 在 VS Code 中的数据库浏览器与 SQL 编辑器](https://raw.githubusercontent.com/fefeding/fdb2/main/public/fdb2.png)
 
 - **SQL 编辑器 + 数据库浏览器合二为一** —— 原生活动栏树（连接 → 数据库 → 表 → 列）加完整工作台 webview。
 - **一个客户端支持 9+ 数据库** —— 关系型与 NoSQL，见下方支持列表。
 - **不只是查询控制台，而是数据表格** —— 分页、排序、WHERE 过滤、行增删改与 CSV 导出。
-- **AI 联动分析数据** —— 一键把连接 / 库 / 一个或多个表加入 AI 对话，AI 基于真实表结构与样例数据回答，并可调用只读工具进一步查数（官方 VSCode 原生 LM 工具，CodeBuddy 等走 MCP），严格限定在已添加引用范围内。
+- **AI 联动分析数据** —— 一键把连接 / 库 / 一个或多个表加入 AI 对话，AI 按需调用只读工具获取真实表结构与数据并进一步查数（官方 VSCode 原生 LM 工具，CodeBuddy 等走 MCP），严格限定在已添加引用范围内。
 - **免费且开源** —— MIT 许可；连接配置保存在本机 `~/.fdb2/connections.json`。
 - **与桌面端互通** —— 相同的 `fdb2` UI 和连接配置也提供 [桌面应用 / CLI](https://github.com/fefeding/fdb2#readme)，支持 Windows、macOS 和 Linux。
 
@@ -24,7 +24,7 @@
 - **SQL 查询** —— 独立查询面板，可执行任意 SQL 并以可排序、分页的表格展示结果（`Ctrl/Cmd+Enter` 执行）。
 - **数据浏览与编辑** —— 分页表格数据，支持 WHERE 过滤、行插入 / 编辑 / 删除和 CSV 导出。
 - **表结构** —— 查看列、类型、可空性、默认值、主键、注释，以及索引、外键和关系。
-- **⭐ AI 联动（添加到 AI 对话）** —— 一键把整个连接、某个库或单 / 多个表加入 AI 对话框（引用 chip / `@Database` 上下文），并暴露 6 个只读 `dbtool_*` 工具，让 AI 基于真实表结构、样例数据和只读查询完成数据分析；仅能访问已添加的引用，不泄露凭据。
+- **⭐ AI 联动（添加到 AI 对话）** —— 一键把整个连接、某个库或单 / 多个表加入 AI 对话框（引用 chip / `@Database` 上下文），并暴露 7 个只读 `dbtool_*` 工具，让 AI 按需读取表结构、样例数据并执行只读 SQL / MongoDB 聚合完成数据分析；仅能访问已添加的引用，不泄露凭据。
 - **支持 9+ 数据库** —— 一个客户端覆盖 9 种以上引擎，见下表。
 
 ---
@@ -157,21 +157,21 @@ webview 内的左侧树在编辑器中已隐藏 —— 所有导航都由**原�
 
 ### 11. ⭐ AI 联动：添加到 AI 对话（数据分析）
 
-这是 fdb2 的重点能力：**把数据库上下文直接带进 AI 对话，让 AI 看懂表结构、样例数据并按需继续查询分析**，无需手工复制建表语句或贴查询结果。
+这是 fdb2 的重点能力：**把数据库引用直接带进 AI 对话，AI 按需调用工具读取表结构与数据并继续查询分析**，无需手工复制建表语句或贴查询结果。
 
 **三步上手**
 
 1. 在左侧数据库树中右键连接 / 库 / 表节点，选择 **添加到 AI 对话**（或点击行内 `$(comment-discussion)` 图标）；**支持多选多个表一次添加**。也可运行命令面板 `Database Tool: Add to AI Chat` 交互式选择整个连接、单个库或多个表。工作台的连接 / 库 / 表详情页同样提供入口。
-2. 插件把连接元数据（不含密码 / 令牌）、表结构、字段注释与少量样例数据整理成 Markdown，按宿主能力注入 AI 输入框：
+2. 插件只注入轻量引用（连接 / 库 / 表标识）与按需分析提示词，**点击时不会预先查询表结构或样例数据**，按宿主能力注入 AI 输入框：
    - **原生 VSCode 1.105+**：写入 `.md` 引用文件，以 `@文件名` 引用 chip 加入输入框（1.99–1.104 用工具引用 chip）；
    - **CodeBuddy / Trae**：以 `@Database` 上下文项加入输入框；
    - **Cline / Continue / Roo Code / Cursor 等**：聚焦输入框后粘贴或预填文本，不自动发送。
-3. 直接在 AI 对话框提问，例如：
+3. 直接在 AI 对话框提问（若当前模式看不到 `dbtool_*` 工具，请切到 **Agent 模式**或用 `#dbtoolAttached` 显式引用），例如：
    - `分析已添加的 orders 表和 users 表，找出近 30 天复购率下降的原因`
-   - `根据表结构写一条统计各状态订单数的 SQL，并用 dbtool_query 执行看结果`
+   - `根据表结构写一条统计各状态订单数的 SQL，带上 LIMIT 并用 dbtool_query 执行看结果`
    - `对比这几张表的字段设计，给出索引优化建议`
 
-**AI 可用工具（进一步查数）**
+**AI 可用工具（按需读取结构与查数）**
 
 | 宿主 | 接入方式 | 说明 |
 | --- | --- | --- |
@@ -179,9 +179,11 @@ webview 内的左侧树在编辑器中已隐藏 —— 所有导航都由**原�
 | CodeBuddy | 自动注册临时 stdio MCP server（`dist/mcp.js`） | 解绑后不留全局配置；也可运行 `Database Tool: Copy MCP Config` 手动配置 |
 | 其它 AI 编辑器 | 复制 MCP 配置到剪贴板 | 粘贴到编辑器的 MCP 设置后即可使用 |
 
-6 个只读工具：`dbtool_attached`（先调用，查看已添加引用）、`dbtool_list_databases`、`dbtool_list_tables`、`dbtool_describe_table`、`dbtool_sample_rows`、`dbtool_query`（单条只读 SQL 统计分析）。
+7 个只读工具：`dbtool_attached`（先调用，查看已添加引用）、`dbtool_list_databases`、`dbtool_list_tables`（含视图）、`dbtool_describe_table`（列 / 索引 / 外键）、`dbtool_sample_rows`（≤20 行 / 页，可翻页）、`dbtool_query`（单条有界只读 SQL）、`dbtool_aggregate`（MongoDB 只读聚合管道）。工具定义与作用域校验在原生 LM 工具和 MCP 之间共用。
 
-**安全边界**：AI 仅能访问用户显式添加的连接 / 库 / 表；`dbtool_query` 仅允许单条只读 SQL（SELECT / WITH / EXPLAIN / SHOW / DESC / PRAGMA），且需添加整个连接或整个库，写操作会被拒绝；上下文与工具均不接触密码 / 令牌。状态栏显示当前引用数，点击或运行 `Database Tool: Clear AI Chat Database References` 可清除。
+**引用范围**：连接级引用可查整个连接；库级引用仅限该库，SQL 显式引用其它 schema 会被拒绝；表级引用可执行只读 SQL，但 `FROM` / `JOIN` 的表必须全部在已添加的表内。MongoDB 不能执行 SQL，改用 `dbtool_aggregate`。
+
+**安全边界**：`dbtool_query` 仅允许单条只读 SQL（SELECT / WITH / EXPLAIN / SHOW / DESC / PRAGMA），必须写 `LIMIT` 或用 `GROUP BY` / `COUNT` 等聚合，无界全表扫描与写操作会被拒绝；`dbtool_aggregate` 必须包含 `$limit` / `$group` / `$count`，拒绝 `$out` / `$merge` 等写阶段并校验 `$lookup` 目标；上下文与工具均不接触密码 / 令牌。状态栏显示当前引用数，点击或运行 `Database Tool: Clear AI Chat Database References` 可清除。
 
 ---
 

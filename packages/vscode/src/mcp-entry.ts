@@ -53,7 +53,7 @@ async function handle(req: RpcRequest): Promise<void> {
       capabilities: { tools: {} },
       serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
       instructions:
-        'fdb2 provides read-only database analysis tools scoped to the references the user explicitly attached to AI chat. Call dbtool_attached first. Only attached connections/databases/tables are accessible; writes are rejected.',
+        'fdb2 provides read-only database analysis tools scoped to the references the user explicitly attached to AI chat. Call dbtool_attached first. Only attached connections/databases/tables are accessible: connection-level attachments allow the whole connection, database-level attachments are limited to that database, table-level attachments only allow SQL whose FROM/JOIN tables are all attached. Always bound SQL with LIMIT or aggregation. MongoDB uses dbtool_aggregate instead of dbtool_query. Tool names may be namespaced by the client (e.g. fdb2_dbtool_attached). Writes are rejected.',
     });
     return;
   }

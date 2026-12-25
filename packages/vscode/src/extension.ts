@@ -7,7 +7,7 @@ import { DatabaseTreeProvider, DbTreeItem } from './providers/DatabaseTreeProvid
 import { WebViewProvider } from './providers/WebViewProvider';
 import { isDocumentDb } from '../../../src/typings/database-types';
 import { pickTables } from '../../../src/platform/database/utils/table';
-import { DbChatContextBuilder } from './service/DbChatContextBuilder';
+import { buildChatPrompt } from './service/chat-prompt';
 import { ChatContextBridge } from './service/ChatContextBridge';
 import { DbChatTools } from './service/DbChatTools';
 import { dedupeRefs, type DbChatRef } from './service/chat-tools-core';
@@ -15,7 +15,6 @@ import { dedupeRefs, type DbChatRef } from './service/chat-tools-core';
 let bridge: DatabaseBridge;
 let treeProvider: DatabaseTreeProvider;
 let webViewProvider: WebViewProvider;
-let chatBuilder: DbChatContextBuilder;
 let chatBridge: ChatContextBridge;
 let chatTools: DbChatTools;
 
@@ -104,26 +103,20 @@ function toChatRefs(args: any[]): DbChatRef[] {
   return dedupeRefs(refs);
 }
 
-/** 把引用整理成上下文并注入 AI 对话，同时注册/提供只读分析工具。 */
+/** 注入轻量引用与按需提示词并注册/提供只读分析工具（不预先查询表结构或数据）。 */
 async function addRefsToChat(refs: DbChatRef[], extensionPath: string): Promise<void> {
-  const clean = dedupeRefs(refs);
-  if (clean.length === 0) {
+  if (dedupeRefs(refs).length === 0) {
     vscode.window.showWarningMessage('请先在数据库树中选择连接、库或表。');
     return;
   }
+  const built = buildChatPrompt(refs);
   try {
-    await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: '正在整理数据库上下文…', cancellable: false },
-      async () => {
-        const built = await chatBuilder.build(clean);
-        const result = await chatTools.attach(built.refs, extensionPath);
-        await chatBridge.attachToChat(built, {
-          nativeTools: result.nativeTools,
-          mcpHint: result.mcpHint
-        });
-        vscode.window.showInformationMessage(`已将 ${built.refs.length} 个数据库引用添加到 AI 对话。`);
-      }
-    );
+    const result = await chatTools.attach(built.refs, extensionPath);
+    await chatBridge.attachToChat(built, {
+      nativeTools: result.nativeTools,
+      mcpHint: result.mcpHint
+    });
+    vscode.window.showInformationMessage(`已将 ${built.refs.length} 个数据库引用添加到 AI 对话。`);
   } catch (e: any) {
     vscode.window.showErrorMessage(`添加到 AI 对话失败：${e?.message || String(e)}`);
   }
@@ -186,7 +179,6 @@ export function activate(context: vscode.ExtensionContext): void {
   bridge = new DatabaseBridge();
   treeProvider = new DatabaseTreeProvider(bridge);
   webViewProvider = new WebViewProvider(context, bridge, treeProvider);
-  chatBuilder = new DbChatContextBuilder(bridge);
   chatBridge = new ChatContextBridge();
   chatTools = new DbChatTools(bridge);
 

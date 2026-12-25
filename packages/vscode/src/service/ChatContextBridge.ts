@@ -3,7 +3,7 @@
  *
  * - CodeBuddy：tencentcloud.codingcopilot.codeAction + terminal mention，形成 @Database 上下文项；
  * - Trae：workbench.action.chat.icube.open + terminalPayload；
- * - 原生 VSCode 1.105+：workbench.action.chat.open + attachFiles，把库/表结构与样例数据
+ * - 原生 VSCode 1.105+：workbench.action.chat.open + attachFiles，把轻量引用与按需提示词
  *   写进以引用命名的 .md 文件，作为「引用 chip」加入输入框（不把大量文本灌进输入框）；
  *   1.99–1.104 退回工具引用 chip，更早版本退回文本预填；
  * - Cursor / Windsurf：workbench.action.chat.open，以 isPartialQuery 把文本留在输入框；
@@ -21,7 +21,7 @@ import {
   normalizeHost,
   type ChatContextCapability,
 } from '../chat-capability';
-import type { BuiltChatContext } from './DbChatContextBuilder';
+import type { BuiltChatContext } from './chat-prompt';
 
 /** 原生 VSCode 1.99–1.104 工具引用 chip 对应的工具 id（package.json languageModelTools 中声明） */
 const NATIVE_TOOL_REFERENCE_ID = 'dbtool_attached';
@@ -221,7 +221,11 @@ export class ChatContextBridge implements vscode.Disposable {
           if (options.nativeTools && vsCodeAtLeast(1, 105)) {
             const ref = referenceFile(context.name, text);
             this.log?.(`[fdb2] attachToChat using file reference chip: ${ref.fsPath}`);
-            await openWorkbenchChat(' ', { attachFiles: [ref] });
+            // 同时挂工具引用：只给文件 chip 时，部分对话模式不会把 dbtool_* 工具交给模型
+            await openWorkbenchChat(' ', {
+              attachFiles: [ref],
+              toolIds: [NATIVE_TOOL_REFERENCE_ID],
+            });
           } else if (options.nativeTools && vsCodeAtLeast(1, 99)) {
             this.log?.('[fdb2] attachToChat using tool reference chip');
             await openWorkbenchChat(

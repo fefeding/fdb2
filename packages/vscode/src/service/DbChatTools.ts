@@ -109,7 +109,7 @@ export class DbChatTools implements vscode.Disposable {
       return '[dbtool] MCP 配置已复制到剪贴板：请粘贴到 AI 编辑器的 MCP 设置，之后即可调用 dbtool_* 工具做进一步查询分析。';
     }
     if (registration === 'unavailable') {
-      return '[dbtool] 当前宿主未检测到原生 LM 工具或 MCP 入口，仅可使用上方结构与样例数据进行分析。';
+      return '[dbtool] 当前宿主未检测到原生 LM 工具或 MCP 入口，无法按需读取表结构与数据；请配置 MCP 后使用 dbtool_* 工具。';
     }
     return undefined;
   }

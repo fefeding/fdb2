@@ -37,7 +37,7 @@ vi.mock(
 );
 
 import { ChatContextBridge } from '../../packages/vscode/src/service/ChatContextBridge';
-import type { BuiltChatContext } from '../../packages/vscode/src/service/DbChatContextBuilder';
+import type { BuiltChatContext } from '../../packages/vscode/src/service/chat-prompt';
 
 const context: BuiltChatContext = {
   name: 'db_account.users',
@@ -66,7 +66,11 @@ describe('ChatContextBridge 宿主命令注入', () => {
     expect(mocks.showErrorMessage).not.toHaveBeenCalled();
     const call = mocks.executeCommand.mock.calls.find(([id]) => id === 'workbench.action.chat.open');
     expect(call).toBeTruthy();
-    expect(call![1]).toMatchObject({ query: ' ', isPartialQuery: true });
+    expect(call![1]).toMatchObject({
+      query: ' ',
+      isPartialQuery: true,
+      toolIds: ['dbtool_attached'],
+    });
     const attachFiles = call![1].attachFiles;
     expect(attachFiles).toHaveLength(1);
     expect(fs.readFileSync(attachFiles[0].fsPath, 'utf8')).toContain('## 表：users');
