@@ -19,6 +19,12 @@ import {
   runChatTool,
   type DbChatRef,
 } from './chat-tools-core';
+import {
+  CHAT_WRITE_TOOL_DEFINITIONS,
+  runChatWriteTool,
+  validateWriteSql,
+  type WriteChange,
+} from './chat-write-tools';
 
 const CODEBUDDY_REGISTER_MCP = 'tencentcloud.codingcopilot.mcp.registerServer';
 const CODEBUDDY_UNREGISTER_MCP = 'tencentcloud.codingcopilot.mcp.unregisterServer';
@@ -42,6 +48,8 @@ export class DbChatTools implements vscode.Disposable {
   private registeredWithCodeBuddy = false;
   private readonly indicator: vscode.StatusBarItem;
   private readonly toolDisposables: vscode.Disposable[] = [];
+  private readonly writeToolDisposables: vscode.Disposable[] = [];
+  private readonly configListener: vscode.Disposable;
 
   constructor(private readonly bridge: DatabaseBridge) {
     this.indicator = vscode.window.createStatusBarItem(
@@ -51,6 +59,10 @@ export class DbChatTools implements vscode.Disposable {
     );
     this.indicator.command = 'dbtool.clearChatContext';
     this.registerNativeTools();
+    this.syncWriteTools();
+    this.configListener = vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('dbtool.ai.enableWrite')) this.syncWriteTools();
+    });
     this.apply(readAttachments());
   }
 
@@ -59,6 +71,65 @@ export class DbChatTools implements vscode.Disposable {
       typeof (vscode as any).lm?.registerTool === 'function' &&
       isOfficialVsCode(hostName())
     );
+  }
+
+  get writeEnabled(): boolean {
+    return vscode.workspace.getConfiguration('dbtool').get<boolean>('ai.enableWrite') === true;
+  }
+
+  get allowProductionWrite(): boolean {
+    return vscode.workspace.getConfiguration('dbtool').get<boolean>('ai.allowProductionWrite') === true;
+  }
+
+  /** 统一的写操作人工确认（AI 写工具与 .sql 文件执行共用）。 */
+  async confirmWrite(change: WriteChange): Promise<boolean> {
+    const riskTag = change.risk === 'high' ? '高危' : change.risk === 'medium' ? '需谨慎' : '低风险';
+    const envTag = change.environment ? `【${change.environment}】` : '';
+    const detail = [
+      `连接：${change.connectionId}${change.database ? ' / ' + change.database : ''}`,
+      `环境：${change.environment || '未标记'}`,
+      `风险：${riskTag}`,
+      '',
+      change.sql.slice(0, 1200) + (change.sql.length > 1200 ? '\n…（SQL 过长，已截断显示）' : ''),
+      '',
+      '如非预期请点击「取消」；可在设置中关闭 dbtool.ai.enableWrite。',
+    ].join('\n');
+    const pick = await vscode.window.showWarningMessage(
+      `${envTag}fdb2 请求执行${riskTag}写操作，是否继续？`,
+      { modal: true, detail },
+      '确认执行'
+    );
+    return pick === '确认执行';
+  }
+
+  /** 对手动执行的写 SQL 做环境/只读策略校验 + 人工确认后再执行。 */
+  async authorizeAndRunWrite(connectionId: string, database: string | undefined, sql: string): Promise<any> {
+    const { risk } = validateWriteSql(sql);
+    const conns = (await this.bridge.call<any[]>('/api/database/getConnections')) || [];
+    const conn = conns.find((c) => c?.id === connectionId);
+    const environment = String(conn?.environment || '');
+    const readOnly = !!conn?.readOnly;
+    const change: WriteChange = {
+      changeId: 'manual',
+      connectionId,
+      database,
+      sql,
+      risk,
+      environment,
+      readOnly,
+      scopeFingerprint: '', // 手动执行不走 changeId 授权链
+      createdAt: Date.now(),
+    };
+    if (readOnly) throw new Error('该连接开启了只读模式，写操作已被拒绝。');
+    if (environment === 'production' && !this.allowProductionWrite) {
+      throw new Error('生产环境默认禁止写操作；如需开启请设置 dbtool.ai.allowProductionWrite = true。');
+    }
+    if (!(await this.confirmWrite(change))) return undefined;
+    return this.bridge.call('/api/database/executeQuery', {
+      id: connectionId,
+      sql,
+      ...(database ? { database } : {}),
+    });
   }
 
   /** 追加引用并注册/提供工具入口。 */
@@ -99,8 +170,10 @@ export class DbChatTools implements vscode.Disposable {
 
   dispose(): void {
     this.unregisterMcp();
+    this.configListener.dispose();
     for (const d of this.toolDisposables) d.dispose();
     this.toolDisposables.length = 0;
+    this.disposeWriteTools();
     this.indicator.dispose();
   }
 
@@ -202,6 +275,73 @@ export class DbChatTools implements vscode.Disposable {
           invoke: async (options: any) => {
             try {
               const text = await runChatTool(this.bridge, readAttachments(), def.name, options?.input || {});
+              return new vscode.LanguageModelToolResult([
+                new vscode.LanguageModelTextPart(text),
+              ]);
+            } catch (e: any) {
+              return new vscode.LanguageModelToolResult([
+                new vscode.LanguageModelTextPart(e?.message || String(e)),
+              ]);
+            }
+          },
+          prepareInvocation: () => ({
+            invocationMessage: def.invocationMessage,
+            ...(def.confirmation
+              ? {
+                  confirmationMessages: {
+                    title: def.invocationMessage,
+                    message: new vscode.MarkdownString(def.confirmation),
+                  },
+                }
+              : {}),
+          }),
+        })
+      );
+    }
+  }
+
+  private disposeWriteTools(): void {
+    for (const d of this.writeToolDisposables) d.dispose();
+    this.writeToolDisposables.length = 0;
+  }
+
+  /** 仅当 dbtool.ai.enableWrite 开启时向模型暴露写工具；设置切换即时生效。 */
+  private syncWriteTools(): void {
+    this.disposeWriteTools();
+    const enabled = this.writeEnabled;
+    vscode.commands
+      .executeCommand('setContext', 'dbtool.aiWriteEnabled', enabled)
+      .then(undefined, () => undefined);
+    if (!enabled) return;
+    const lm = (vscode as any).lm;
+    if (!lm || typeof lm.registerTool !== 'function') return;
+    if (typeof vscode.LanguageModelToolResult !== 'function' || typeof vscode.LanguageModelTextPart !== 'function') {
+      return;
+    }
+    for (const def of CHAT_WRITE_TOOL_DEFINITIONS) {
+      this.writeToolDisposables.push(
+        lm.registerTool(def.name, {
+          invoke: async (options: any) => {
+            try {
+              if (!this.writeEnabled) {
+                return new vscode.LanguageModelToolResult([
+                  new vscode.LanguageModelTextPart(
+                    'AI 写操作未启用。请在 VSCode 设置中开启 dbtool.ai.enableWrite = true 后重试；当前仅提供只读分析工具。'
+                  ),
+                ]);
+              }
+              const { text, applied } = await runChatWriteTool(
+                {
+                  api: this.bridge,
+                  refs: readAttachments(),
+                  allowProduction: this.allowProductionWrite,
+                  sessionId: 'vscode-host',
+                  confirm: (change) => this.confirmWrite(change),
+                },
+                def.name,
+                options?.input || {}
+              );
+              if (applied) this.log?.(`[fdb2] AI 已执行写操作: ${applied.connectionId} ${applied.sql.slice(0, 160)}`);
               return new vscode.LanguageModelToolResult([
                 new vscode.LanguageModelTextPart(text),
               ]);

@@ -163,7 +163,7 @@ webview 内的左侧树在编辑器中已隐藏 —— 所有导航都由**原�
 
 1. 在左侧数据库树中右键连接 / 库 / 表节点，选择 **添加到 AI 对话**（或点击行内 `$(comment-discussion)` 图标）；**支持多选多个表一次添加**。也可运行命令面板 `Database Tool: Add to AI Chat` 交互式选择整个连接、单个库或多个表。工作台的连接 / 库 / 表详情页同样提供入口。
 2. 插件只注入轻量引用（连接 / 库 / 表标识）与按需分析提示词，**点击时不会预先查询表结构或样例数据**，按宿主能力注入 AI 输入框：
-   - **原生 VSCode 1.105+**：写入 `.md` 引用文件，以 `@文件名` 引用 chip 加入输入框（1.99–1.104 用工具引用 chip）；
+   - **原生 VSCode 1.105+**：写入按当前引用命名的 `.md` 引用文件（`fdb2-ref-<连接/库/表>-<hash>.md`），作为唯一的 `@文件名` chip 加入输入框；重复添加同一引用复用同一文件，不再附加通用的 `#dbtoolAttached` 工具 chip（1.99–1.104 用工具引用 chip）；
    - **CodeBuddy / Trae**：以 `@Database` 上下文项加入输入框；
    - **Cline / Continue / Roo Code / Cursor 等**：聚焦输入框后粘贴或预填文本，不自动发送。
 3. 直接在 AI 对话框提问（若当前模式看不到 `dbtool_*` 工具，请切到 **Agent 模式**或用 `#dbtoolAttached` 显式引用），例如：
@@ -179,11 +179,22 @@ webview 内的左侧树在编辑器中已隐藏 —— 所有导航都由**原�
 | CodeBuddy | 自动注册临时 stdio MCP server（`dist/mcp.js`） | 解绑后不留全局配置；也可运行 `Database Tool: Copy MCP Config` 手动配置 |
 | 其它 AI 编辑器 | 复制 MCP 配置到剪贴板 | 粘贴到编辑器的 MCP 设置后即可使用 |
 
-7 个只读工具：`dbtool_attached`（先调用，查看已添加引用）、`dbtool_list_databases`、`dbtool_list_tables`（含视图）、`dbtool_describe_table`（列 / 索引 / 外键）、`dbtool_sample_rows`（≤20 行 / 页，可翻页）、`dbtool_query`（单条有界只读 SQL）、`dbtool_aggregate`（MongoDB 只读聚合管道）。工具定义与作用域校验在原生 LM 工具和 MCP 之间共用。
+7 个只读工具：`dbtool_attached`（仅在标识不明确时调用，查看已添加引用）、`dbtool_list_databases`、`dbtool_list_tables`（含视图）、`dbtool_describe_table`（列 / 索引 / 外键）、`dbtool_sample_rows`（≤20 行 / 页，可翻页）、`dbtool_query`（单条有界只读 SQL）、`dbtool_aggregate`（MongoDB 只读聚合管道）。工具定义与作用域校验在原生 LM 工具和 MCP 之间共用。
 
 **引用范围**：连接级引用可查整个连接；库级引用仅限该库，SQL 显式引用其它 schema 会被拒绝；表级引用可执行只读 SQL，但 `FROM` / `JOIN` 的表必须全部在已添加的表内。MongoDB 不能执行 SQL，改用 `dbtool_aggregate`。
 
 **安全边界**：`dbtool_query` 仅允许单条只读 SQL（SELECT / WITH / EXPLAIN / SHOW / DESC / PRAGMA），必须写 `LIMIT` 或用 `GROUP BY` / `COUNT` 等聚合，无界全表扫描与写操作会被拒绝；`dbtool_aggregate` 必须包含 `$limit` / `$group` / `$count`，拒绝 `$out` / `$merge` 等写阶段并校验 `$lookup` 目标；上下文与工具均不接触密码 / 令牌。状态栏显示当前引用数，点击或运行 `Database Tool: Clear AI Chat Database References` 可清除。
+
+**AI 受控写闭环（可选）**：设置 `dbtool.ai.enableWrite = true` 后，官方 VSCode 额外开放 `dbtool_preview_change` / `dbtool_apply_change` 两个宿主专属工具（MCP 子进程不暴露写工具）：先预览 SQL 与风险等级，再经原生弹窗逐条确认才执行；只读连接与标记 `production` 的连接默认拒绝写入（除非显式开启 `dbtool.ai.allowProductionWrite`）。
+
+### 12. 原生 SQL 文件与开发工作流
+
+- **`.sql` 文件直接执行**：CodeLens 提供「执行全部 / 执行此语句 / 绑定连接 / 解释上次错误」；文件头 `-- @connection: 名称`、`-- @database: 库名` 绑定目标，结果输出到 **fdb2 SQL Results** 面板，写语句同样走只读/生产/人工确认策略；报错时可一键回灌 AI 对话解释。
+- **结果交付**：`Database Tool: Export Last Query Result` 导出 CSV / Markdown / JSON / SQL INSERT；`Insert Last Result into Editor` 把结果表格插入当前编辑器。
+- **Schema Diff**：`Database Tool: Compare Schemas & Preview Migration` 对比两个连接/库的结构，生成迁移 DDL 预览，可保存为 `.sql`、逐条确认应用或交给 AI 解读。
+- **全格式导出**：树右键 *Export Table / Schema…* 支持表数据 CSV / Excel / JSON / SQL，以及单表 / 整库结构 SQL。
+- **SSH 隧道**：`Database Tool: Start SSH Tunnel` 复用系统 `ssh -L` 与 `~/.ssh/config` 主机别名/私钥建立本地端口转发，状态栏管理，并可一键创建指向隧道端口的连接（无需额外 npm 依赖）。
+- **查询历史与慢查询**：`Database Tool: Query History` 重跑 / 复制 / 交给 AI 优化历史 SQL；`Slow Queries` 查看后端采集的慢查询。连接列表带 3 秒短缓存；`Open Workbench in Split View` 支持分栏并排对比。
 
 ---
 
@@ -195,6 +206,8 @@ webview 内的左侧树在编辑器中已隐藏 —— 所有导航都由**原�
 | --- | --- | --- | --- |
 | `dbtool.queryLimit` | number | `200` | 表数据默认每页条数（页面未指定时使用）。 |
 | `dbtool.dataDir` | string | `""`（空） | 连接配置与缓存目录。空值 = 复用桌面端 `db_tool` 的 `~/.fdb2`（从而共享已有连接）。 |
+| `dbtool.ai.enableWrite` | boolean | `false` | 向 AI 对话开放受控写工具；每次执行仍需人工弹窗确认。 |
+| `dbtool.ai.allowProductionWrite` | boolean | `false` | 允许对标记为 `production` 的连接执行写操作。 |
 
 示例：
 ```json

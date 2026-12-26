@@ -11,6 +11,12 @@ import { buildChatPrompt } from './service/chat-prompt';
 import { ChatContextBridge } from './service/ChatContextBridge';
 import { DbChatTools } from './service/DbChatTools';
 import { dedupeRefs, type DbChatRef } from './service/chat-tools-core';
+import { SqlFileRunner } from './service/SqlFileRunner';
+import { runCompareSchemas } from './service/SchemaDiff';
+import { exportLastResult, insertResultIntoEditor } from './service/ResultDelivery';
+import { SshTunnelManager } from './service/SshTunnel';
+import { recordHistory, showQueryHistory, showSlowQueries } from './service/QueryHistory';
+import { exportTableInteractive } from './service/TableExporter';
 
 let bridge: DatabaseBridge;
 let treeProvider: DatabaseTreeProvider;
@@ -187,7 +193,27 @@ export function activate(context: vscode.ExtensionContext): void {
   chatBridge.log = (line) => chatOutput.appendLine(line);
   chatTools.log = (line) => chatOutput.appendLine(line);
   webViewProvider.onAddToChat = (refs) => void addRefsToChat(refs, context.extensionPath);
-  context.subscriptions.push(chatBridge, chatTools);
+  const sqlRunner = new SqlFileRunner(bridge, chatTools, chatBridge, (r) =>
+    void recordHistory({
+      at: r.at,
+      connectionId: r.connectionId,
+      database: r.database,
+      sql: r.sql,
+      durationMs: r.durationMs,
+      success: !r.error,
+      error: r.error,
+      rowCount: r.rows.length,
+      source: 'sqlFile',
+    })
+  );
+  const sshTunnels = new SshTunnelManager(bridge);
+  context.subscriptions.push(
+    chatBridge,
+    chatTools,
+    sqlRunner,
+    sshTunnels,
+    vscode.languages.registerCodeLensProvider({ language: 'sql' }, sqlRunner.codeLensProvider)
+  );
 
   const treeView = vscode.window.createTreeView('databaseExplorer', {
     treeDataProvider: treeProvider,
@@ -218,6 +244,7 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   register('dbtool.refreshConnections', (item?: any) => {
+    bridge.invalidate();
     // 只有连接节点适合作为局部刷新目标；错误节点/其它节点必须整树刷新，
     // 否则会只刷新那个错误占位项，看起来「报错后刷新没反应」。
     if (item instanceof DbTreeItem && item.ctx === 'connection') treeProvider.refresh(item);
@@ -373,6 +400,27 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   register('dbtool.copyMcpConfig', () => chatTools.copyConfig(context.extensionPath));
+
+  // ---- P1/P2：.sql 原生执行、Schema 对比、结果交付、SSH 隧道、查询历史、全格式导出 ----
+  register('dbtool.runSqlFile', (arg?: any) => sqlRunner.run(arg || {}));
+  register('dbtool.bindSqlFile', () => sqlRunner.bindCurrentFile());
+  register('dbtool.explainSqlError', () => sqlRunner.explainLastError());
+  register('dbtool.compareSchemas', () => runCompareSchemas(bridge, chatTools, chatBridge));
+  register('dbtool.exportLastResult', () => exportLastResult(sqlRunner));
+  register('dbtool.insertLastResult', () => insertResultIntoEditor(sqlRunner));
+  register('dbtool.startSshTunnel', () => sshTunnels.startInteractive());
+  register('dbtool.manageSshTunnels', () => sshTunnels.manage());
+  register('dbtool.showQueryHistory', () => showQueryHistory(bridge, chatBridge, chatTools));
+  register('dbtool.showSlowQueries', () => showSlowQueries(bridge));
+  register('dbtool.exportTable', () => exportTableInteractive(bridge));
+  register('dbtool.openExplorerBeside', (item?: any) => {
+    const q = queryOf(item);
+    if (!q.connectionId) {
+      const id = item?.connection?.id || item?.id || item?.connectionId;
+      if (id) q.connectionId = id;
+    }
+    webViewProvider.showExplorerPanel(q, true);
+  });
 
   // 首次激活时刷新树（加载已保存的连接）
   treeProvider.refresh();

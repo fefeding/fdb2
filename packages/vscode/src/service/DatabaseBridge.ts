@@ -12,11 +12,35 @@ export interface ApiResult<T = any> {
 }
 
 export class DatabaseBridge {
+  /** 连接列表短时缓存：树展开、CodeLens、历史与导出都会反复读取连接配置 */
+  private connectionsCache?: { at: number; value: any };
+  private static readonly CACHE_TTL_MS = 3000;
+
   /**
    * 调用后端路由。pathname 形如 /api/database/getConnections，body 为请求参数。
    */
   async call<T = any>(pathname: string, body: any = {}): Promise<T> {
-    return (await handleDatabaseRoutes(pathname, body)) as T;
+    if (pathname === '/api/database/getConnections') {
+      const now = Date.now();
+      if (this.connectionsCache && now - this.connectionsCache.at < DatabaseBridge.CACHE_TTL_MS) {
+        return this.connectionsCache.value as T;
+      }
+    }
+    const result = (await handleDatabaseRoutes(pathname, body)) as T;
+    if (pathname === '/api/database/getConnections') {
+      this.connectionsCache = { at: Date.now(), value: result };
+    } else if (
+      pathname === '/api/database/addConnection' ||
+      pathname === '/api/database/updateConnection' ||
+      pathname === '/api/database/deleteConnection'
+    ) {
+      this.invalidate();
+    }
+    return result;
+  }
+
+  invalidate(): void {
+    this.connectionsCache = undefined;
   }
 
   /**

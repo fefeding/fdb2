@@ -59,26 +59,29 @@ describe('ChatContextBridge 宿主命令注入', () => {
     ];
   });
 
-  it('原生 VSCode 1.105+ 使用 attachFiles 引用 chip，不报 COMMANDS 未定义', async () => {
+  it('原生 VSCode 1.105+ 只挂一个按当前引用命名的 chip，不挂通用工具引用', async () => {
     const bridge = new ChatContextBridge();
     const ok = await bridge.attachToChat(context, { nativeTools: true });
     expect(ok).toBe(true);
     expect(mocks.showErrorMessage).not.toHaveBeenCalled();
     const call = mocks.executeCommand.mock.calls.find(([id]) => id === 'workbench.action.chat.open');
     expect(call).toBeTruthy();
-    expect(call![1]).toMatchObject({
-      query: ' ',
-      isPartialQuery: true,
-      toolIds: ['dbtool_attached'],
-    });
+    expect(call![1]).toMatchObject({ query: ' ', isPartialQuery: true });
+    expect(call![1].toolIds).toBeUndefined();
     const attachFiles = call![1].attachFiles;
     expect(attachFiles).toHaveLength(1);
+    expect(path.basename(attachFiles[0].fsPath)).toContain('fdb2-ref-db_account.users-');
     expect(fs.readFileSync(attachFiles[0].fsPath, 'utf8')).toContain('## 表：users');
     // 首次打开聊天视图后幂等补挂，避免 widget 初始化时丢掉 attachFiles
     expect(mocks.executeCommand).toHaveBeenCalledWith(
       'workbench.action.chat.attachFile',
       attachFiles[0]
     );
+    // 重复添加同一引用复用同一个文件，不会再生成第二个 chip
+    mocks.executeCommand.mockClear();
+    await bridge.attachToChat(context, { nativeTools: true });
+    const second = mocks.executeCommand.mock.calls.find(([id]) => id === 'workbench.action.chat.open');
+    expect(second![1].attachFiles[0].fsPath).toBe(attachFiles[0].fsPath);
     fs.rmSync(path.dirname(attachFiles[0].fsPath), { recursive: true, force: true });
   });
 

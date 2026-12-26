@@ -14,6 +14,8 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as crypto from 'crypto';
+import { refKey } from './chat-tools-core';
 import {
   CHAT_COMMANDS as COMMANDS,
   detectChatCapability,
@@ -56,15 +58,37 @@ function activeAiChatExtensions(): string[] {
     .map((extension) => extension.id.toLowerCase());
 }
 
-/** 以引用名称生成上下文文件，作为原生 VSCode 聊天输入框里的引用 chip。 */
-function referenceFile(name: string, content: string): vscode.Uri {
+/**
+ * 以当前引用集合生成稳定、有辨识度的上下文文件，作为原生 VSCode 聊天输入框里唯一的引用 chip。
+ * 文件名包含引用标识摘要而非时间戳：重复添加同一引用会复用同一 URI（VSCode 按 URI 去重），不会出现两个文件。
+ */
+function referenceFile(context: BuiltChatContext): vscode.Uri {
   const safeName =
-    name.replace(/[^\p{L}\p{N}._@-]+/gu, '_').slice(0, 80) || 'fdb2';
+    context.name.replace(/[^\p{L}\p{N}._@-]+/gu, '_').slice(0, 64) || 'fdb2';
+  const hash = crypto
+    .createHash('sha1')
+    .update(context.refs.map(refKey).sort().join('\n'))
+    .digest('hex')
+    .slice(0, 8);
   const dir = path.join(os.tmpdir(), 'fdb2-chat');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, `${safeName}-${Date.now()}.md`);
-  fs.writeFileSync(file, content, { encoding: 'utf8', mode: 0o600 });
+  const file = path.join(dir, `fdb2-ref-${safeName}-${hash}.md`);
+  fs.writeFileSync(file, context.text, { encoding: 'utf8', mode: 0o600 });
+  pruneReferenceFiles(dir, file);
   return vscode.Uri.file(file);
+}
+
+function pruneReferenceFiles(dir: string, keep: string): void {
+  try {
+    const now = Date.now();
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.endsWith('.md')) continue;
+      const full = path.join(dir, name);
+      if (full === keep) continue;
+      const stat = fs.statSync(full);
+      if (now - stat.mtimeMs > 24 * 60 * 60 * 1000) fs.unlinkSync(full);
+    }
+  } catch { /* 清理失败不影响主流程 */ }
 }
 
 interface ChatOpenExtra {
@@ -219,13 +243,11 @@ export class ChatContextBridge implements vscode.Disposable {
 
         case 'workbench-chat':
           if (options.nativeTools && vsCodeAtLeast(1, 105)) {
-            const ref = referenceFile(context.name, text);
-            this.log?.(`[fdb2] attachToChat using file reference chip: ${ref.fsPath}`);
-            // 同时挂工具引用：只给文件 chip 时，部分对话模式不会把 dbtool_* 工具交给模型
-            await openWorkbenchChat(' ', {
-              attachFiles: [ref],
-              toolIds: [NATIVE_TOOL_REFERENCE_ID],
-            });
+            const ref = referenceFile(context);
+            this.log?.(`[fdb2] attachToChat using contextual reference chip: ${ref.fsPath}`);
+            // 只挂一个按当前引用命名的 chip；dbtool_* 工具通过 dbtool.chatBound 在 Agent 模式自动启用，
+            // 不再额外挂通用的 #dbtoolAttached 工具 chip。
+            await openWorkbenchChat(' ', { attachFiles: [ref] });
           } else if (options.nativeTools && vsCodeAtLeast(1, 99)) {
             this.log?.('[fdb2] attachToChat using tool reference chip');
             await openWorkbenchChat(

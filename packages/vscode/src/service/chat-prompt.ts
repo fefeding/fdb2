@@ -32,14 +32,12 @@ export function buildChatPrompt(refs: DbChatRef[]): BuiltChatContext {
   });
 
   const toolHint = [
-    '[fdb2] 按需分析流程（引用仅含标识，未预先读取表结构或数据）：',
-    '1. 先调用 dbtool_attached，获取已添加引用的 connectionId、连接类型与授权范围；',
-    '2. 需要字段结构时调用 dbtool_describe_table（含索引/外键），需要样例时调用 dbtool_sample_rows（limit ≤ 20，可用 page 翻页）；',
-    '3. 需要统计/聚合分析时调用 dbtool_query 执行单条只读 SQL（SELECT/WITH/EXPLAIN/SHOW/DESC/PRAGMA），必须写 LIMIT 或用 GROUP BY/COUNT/SUM 等聚合；表级引用也可查询，但 SQL 的 FROM/JOIN 表必须全部在已添加的表内；',
-    '4. 文档型数据库（MongoDB）不能执行 SQL，改用 dbtool_aggregate 传只读聚合管道（须含 $limit 或 $group/$count）；',
-    '5. dbtool_list_databases / dbtool_list_tables 可浏览已授权范围内的库、表与视图。',
-    '工具可用性：若当前对话模式看不到 dbtool_* 工具，请切到 Agent 模式或用 #dbtoolAttached 显式引用；部分宿主的工具名会带命名空间前缀（如 fdb2_dbtool_attached / mcp__fdb2__dbtool_attached），按宿主实际列出的工具名调用。',
-    '安全边界：连接级引用=可查整个连接；库级引用=仅限该库（禁止跨 schema）；表级引用=仅限已添加表的受限查询；写操作与无界全表扫描会被拒绝；上下文与工具均不含密码或令牌。',
+    '[fdb2] 引用仅含标识，无需先列举库表或读取本文件；直接用上面已知的标识按需调用工具：',
+    '- 行数/统计/自定义查询：dbtool_query（单条只读 SQL，须带 LIMIT 或 COUNT/SUM 等聚合）；',
+    '- 预览样例数据：dbtool_sample_rows（limit ≤ 20）；字段/索引/外键：dbtool_describe_table；',
+    '- MongoDB 用 dbtool_aggregate（只读聚合管道）。',
+    '仅在标识不明确时才调用 dbtool_attached；若看不到 dbtool_* 工具，请切到 Agent 模式或用 #dbtoolAttached 引用。',
+    '安全边界：仅可访问上面已添加的连接/库/表；写操作与无界全表扫描会被拒绝。',
   ].join('\n');
 
   const text = [

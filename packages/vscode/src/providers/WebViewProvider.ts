@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { DatabaseBridge } from '../service/DatabaseBridge';
 import { DatabaseTreeProvider } from './DatabaseTreeProvider';
 import { normalizeQueryResult } from '../protocol';
+import { recordHistory } from '../service/QueryHistory';
 
 const WEBVIEW_DIR = 'resources/webview';
 
@@ -136,12 +137,19 @@ export class WebViewProvider {
    * 打开完整工作台面板（复用桌面端 platform/database 视图）。
    * query 形如 { connectionId?, database?, table? }，与桌面端路由 query 一致。
    */
-  showExplorerPanel(query: Record<string, string> = {}): void {
-    // 同一连接复用同一 Tab；不同连接用独立 viewType 开新 Tab。
+  showExplorerPanel(query: Record<string, string> = {}, beside = false): void {
+    // 同一连接复用同一 Tab；不同连接用独立 viewType 开新 Tab；beside 模式独立并排对比。
     const connId = query.connectionId || 'default';
-    const viewType = `dbtool.explorer.${connId}`;
-    const existed = this.panels.has(connId);
-    const panel = this.createPanel(viewType, 'fdb2 数据库工作台', 'explorer', connId);
+    const key = beside ? `${connId}#beside` : connId;
+    const viewType = beside ? `dbtool.explorer.${key}` : `dbtool.explorer.${connId}`;
+    const existed = this.panels.has(key);
+    const panel = this.createPanel(
+      viewType,
+      'fdb2 数据库工作台',
+      'explorer',
+      key,
+      beside ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active
+    );
     if (existed) {
       panel.webview.postMessage({ command: 'navigate', data: query }).then(undefined, () => undefined);
     } else {
@@ -199,7 +207,8 @@ export class WebViewProvider {
     viewType: string,
     title: string,
     panelType: string,
-    reuseKey?: string
+    reuseKey?: string,
+    column: vscode.ViewColumn = vscode.ViewColumn.Active
   ): vscode.WebviewPanel {
     const key = reuseKey ?? viewType;
     const existing = this.panels.get(key);
@@ -208,7 +217,7 @@ export class WebViewProvider {
       return existing;
     }
 
-    const panel = vscode.window.createWebviewPanel(viewType, title, vscode.ViewColumn.Active, {
+    const panel = vscode.window.createWebviewPanel(viewType, title, column, {
       enableScripts: true,
       retainContextWhenHidden: true,
       enableFindWidget: true,
@@ -453,9 +462,35 @@ export class WebViewProvider {
           return;
         case 'executeQuery': {
           const start = Date.now();
-          const res = await this.bridge.call('/api/database/executeQuery', this.withDefaults('/api/database/executeQuery', message.data));
-          const result = normalizeQueryResult(res, Date.now() - start);
-          post({ command: 'queryResult', data: result });
+          const payload = this.withDefaults('/api/database/executeQuery', message.data);
+          try {
+            const res = await this.bridge.call('/api/database/executeQuery', payload);
+            const durationMs = Date.now() - start;
+            const result = normalizeQueryResult(res, durationMs);
+            void recordHistory({
+              at: Date.now(),
+              connectionId: String(payload.id || ''),
+              database: payload.database,
+              sql: String(payload.sql || ''),
+              durationMs,
+              success: true,
+              rowCount: Array.isArray(res) ? res.length : undefined,
+              source: 'webview',
+            });
+            post({ command: 'queryResult', data: result });
+          } catch (e: any) {
+            void recordHistory({
+              at: Date.now(),
+              connectionId: String(payload.id || ''),
+              database: payload.database,
+              sql: String(payload.sql || ''),
+              durationMs: Date.now() - start,
+              success: false,
+              error: e?.message || String(e),
+              source: 'webview',
+            });
+            throw e;
+          }
           return;
         }
         case 'refreshTree':

@@ -38,7 +38,7 @@ export const CHAT_TOOL_DEFINITIONS: ChatToolDefinition[] = [
     name: 'dbtool_attached',
     invocationMessage: '读取已添加到对话的数据库引用',
     description:
-      'List the database connections, databases and tables the user explicitly attached to this conversation. Call this first before any other dbtool_* tool. No side effects.',
+      'List the database connections, databases and tables the user explicitly attached to this conversation. Optional: call only when the attached identifiers are unknown or ambiguous; if connectionId/database/table are already known, call the needed tool directly. No side effects.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -118,7 +118,7 @@ export const CHAT_TOOL_DEFINITIONS: ChatToolDefinition[] = [
     name: 'dbtool_query',
     invocationMessage: '执行只读 SQL 查询',
     description:
-      'Run a single read-only SQL query (SELECT / WITH / EXPLAIN / SHOW / DESC / PRAGMA) against attached references. Connection attachment allows the whole connection, database attachment is limited to that database, table attachment only allows SQL whose FROM/JOIN tables are all attached. Always bound the result with LIMIT or aggregation (GROUP BY / COUNT / SUM / ...); unbounded scans are rejected. Writes and non-SQL (MongoDB) queries are rejected.',
+      'Run a single read-only SQL query (SELECT / WITH / EXPLAIN / SHOW / DESC / PRAGMA) against attached references. If connectionId/database/table are already known, call this directly without calling dbtool_attached or listing databases/tables first. Connection attachment allows the whole connection, database attachment is limited to that database, table attachment only allows SQL whose FROM/JOIN tables are all attached. Always bound the result with LIMIT or aggregation (GROUP BY / COUNT / SUM / ...); unbounded scans are rejected. Writes and non-SQL (MongoDB) queries are rejected.',
     inputSchema: {
       type: 'object',
       properties: {

@@ -2,7 +2,7 @@
   "name": "vscode-fdb2",
   "displayName": "%displayName%",
   "description": "%extension.description%",
-  "version": "1.3.6",
+  "version": "1.3.7",
   "publisher": "fefeding",
   "license": "MIT",
   "icon": "resources/icon.png",
@@ -77,7 +77,20 @@
     "onCommand:dbtool.addToChat",
     "onCommand:dbtool.clearChatContext",
     "onCommand:dbtool.copyMcpConfig",
-    "onCommand:dbtool.rate"
+    "onCommand:dbtool.rate",
+    "onCommand:dbtool.runSqlFile",
+    "onCommand:dbtool.bindSqlFile",
+    "onCommand:dbtool.explainSqlError",
+    "onCommand:dbtool.compareSchemas",
+    "onCommand:dbtool.exportLastResult",
+    "onCommand:dbtool.insertLastResult",
+    "onCommand:dbtool.startSshTunnel",
+    "onCommand:dbtool.manageSshTunnels",
+    "onCommand:dbtool.showQueryHistory",
+    "onCommand:dbtool.showSlowQueries",
+    "onCommand:dbtool.exportTable",
+    "onCommand:dbtool.openExplorerBeside",
+    "onLanguage:sql"
   ],
   "contributes": {
     "viewsContainers": {
@@ -212,6 +225,71 @@
         "command": "dbtool.rate",
         "title": "%command.rate.title%",
         "category": "%dbtool.category%"
+      },
+      {
+        "command": "dbtool.runSqlFile",
+        "title": "%command.runSqlFile.title%",
+        "icon": "$(play)",
+        "category": "%dbtool.category%"
+      },
+      {
+        "command": "dbtool.bindSqlFile",
+        "title": "%command.bindSqlFile.title%",
+        "category": "%dbtool.category%"
+      },
+      {
+        "command": "dbtool.explainSqlError",
+        "title": "%command.explainSqlError.title%",
+        "category": "%dbtool.category%"
+      },
+      {
+        "command": "dbtool.compareSchemas",
+        "title": "%command.compareSchemas.title%",
+        "icon": "$(diff)",
+        "category": "%dbtool.category%"
+      },
+      {
+        "command": "dbtool.exportLastResult",
+        "title": "%command.exportLastResult.title%",
+        "category": "%dbtool.category%"
+      },
+      {
+        "command": "dbtool.insertLastResult",
+        "title": "%command.insertLastResult.title%",
+        "category": "%dbtool.category%"
+      },
+      {
+        "command": "dbtool.startSshTunnel",
+        "title": "%command.startSshTunnel.title%",
+        "icon": "$(remote)",
+        "category": "%dbtool.category%"
+      },
+      {
+        "command": "dbtool.manageSshTunnels",
+        "title": "%command.manageSshTunnels.title%",
+        "category": "%dbtool.category%"
+      },
+      {
+        "command": "dbtool.showQueryHistory",
+        "title": "%command.showQueryHistory.title%",
+        "icon": "$(history)",
+        "category": "%dbtool.category%"
+      },
+      {
+        "command": "dbtool.showSlowQueries",
+        "title": "%command.showSlowQueries.title%",
+        "category": "%dbtool.category%"
+      },
+      {
+        "command": "dbtool.exportTable",
+        "title": "%command.exportTable.title%",
+        "category": "%dbtool.category%"
+      },
+      {
+        "command": "dbtool.openExplorerBeside",
+        "title": "%command.openExplorerBeside.title%",
+        "icon": "$(split-horizontal)",
+        "category": "%dbtool.category%"
       }
     ],
     "menus": {
@@ -228,6 +306,26 @@
         },
         {
           "command": "dbtool.addToChat",
+          "when": "view == databaseExplorer",
+          "group": "navigation"
+        },
+        {
+          "command": "dbtool.compareSchemas",
+          "when": "view == databaseExplorer",
+          "group": "navigation"
+        },
+        {
+          "command": "dbtool.showQueryHistory",
+          "when": "view == databaseExplorer",
+          "group": "navigation"
+        },
+        {
+          "command": "dbtool.startSshTunnel",
+          "when": "view == databaseExplorer",
+          "group": "navigation"
+        },
+        {
+          "command": "dbtool.openExplorerBeside",
           "when": "view == databaseExplorer",
           "group": "navigation"
         }
@@ -302,6 +400,16 @@
           "command": "dbtool.viewTableStructure",
           "when": "view == databaseExplorer && viewItem == table",
           "group": "table@4"
+        },
+        {
+          "command": "dbtool.exportTable",
+          "when": "view == databaseExplorer && (viewItem == connection || viewItem == database || viewItem == table)",
+          "group": "export@1"
+        },
+        {
+          "command": "dbtool.compareSchemas",
+          "when": "view == databaseExplorer && (viewItem == connection || viewItem == database)",
+          "group": "export@2"
         },
         {
           "command": "dbtool.refreshConnections",
@@ -430,6 +538,40 @@
           "required": ["connectionId", "sql"],
           "additionalProperties": false
         }
+      },
+      {
+        "name": "dbtool_preview_change",
+        "displayName": "fdb2: preview a database change",
+        "modelDescription": "Preview a single write SQL statement against attached references and return a changeId + risk level. Does NOT execute anything. Only available when dbtool.ai.enableWrite is enabled.",
+        "canBeReferencedInPrompt": true,
+        "toolReferenceName": "dbtoolPreviewChange",
+        "icon": "$(diff)",
+        "when": "dbtool.chatBound && dbtool.aiWriteEnabled",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "connectionId": { "type": "string" },
+            "database": { "type": "string" },
+            "sql": { "type": "string" }
+          },
+          "required": ["connectionId", "sql"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "dbtool_apply_change",
+        "displayName": "fdb2: apply a previewed database change",
+        "modelDescription": "Execute a previously previewed changeId after the user explicitly approves a modal confirmation. Production and read-only connections are blocked by default.",
+        "canBeReferencedInPrompt": true,
+        "toolReferenceName": "dbtoolApplyChange",
+        "icon": "$(check)",
+        "when": "dbtool.chatBound && dbtool.aiWriteEnabled",
+        "inputSchema": {
+          "type": "object",
+          "properties": { "changeId": { "type": "string" } },
+          "required": ["changeId"],
+          "additionalProperties": false
+        }
       }
     ],
     "keybindings": [
@@ -477,6 +619,21 @@
           "type": "string",
           "default": "",
           "description": "%config.dataDir.description%"
+        },
+        "dbtool.ai.enableWrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "%config.aiEnableWrite.description%"
+        },
+        "dbtool.ai.allowProductionWrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "%config.aiAllowProductionWrite.description%"
+        },
+        "dbtool.sql.statementCodeLens": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.sqlStatementCodeLens.description%"
         }
       }
     }

@@ -162,7 +162,7 @@ The headline capability: **bring database references straight into your AI chat 
 
 1. Right-click a connection / database / table in the Database Explorer and choose **Add to AI Chat** (or click the inline `$(comment-discussion)` icon); **multiple tables can be selected at once**. You can also run `Database Tool: Add to AI Chat` from the Command Palette to pick a whole connection, a database, or multiple tables interactively. The workbench connection / database / table detail pages provide the same entry points.
 2. The extension injects only lightweight references (connection / database / table identifiers) plus an on-demand prompt — **no schema or sample-row queries are run when you click** — according to host capabilities:
-   - **Native VSCode 1.105+**: written to a `.md` reference file and attached as an `@filename` reference chip (1.99–1.104 uses a tool reference chip);
+   - **Native VSCode 1.105+**: written to a contextually named `.md` reference file (`fdb2-ref-<连接/库/表>-<hash>.md`) and attached as the single `@filename` chip — repeated adds of the same reference reuse the same file, and no generic `#dbtoolAttached` chip is added (1.99–1.104 uses a tool reference chip);
    - **CodeBuddy / Trae**: added as an `@Database` context item;
    - **Cline / Continue / Roo Code / Cursor etc.**: focused input + paste or text prefill, never auto-sent.
 3. Ask questions directly in the AI chat (if the `dbtool_*` tools are not visible, switch to **Agent mode** or reference `#dbtoolAttached` explicitly), for example:
@@ -178,11 +178,22 @@ The headline capability: **bring database references straight into your AI chat 
 | CodeBuddy | Auto-registers a temporary stdio MCP server (`dist/mcp.js`) | No persistent global config; `Database Tool: Copy MCP Config` also available |
 | Other AI editors | MCP config copied to clipboard | Paste into the editor's MCP settings once |
 
-Seven read-only tools: `dbtool_attached` (call first to see attached references), `dbtool_list_databases`, `dbtool_list_tables` (including views), `dbtool_describe_table` (columns / indexes / foreign keys), `dbtool_sample_rows` (≤20 rows per page, paginated), `dbtool_query` (single bounded read-only SQL), `dbtool_aggregate` (read-only MongoDB pipelines). Definitions and scope checks are shared between native LM tools and MCP.
+Seven read-only tools: `dbtool_attached` (optional: only when attached identifiers are unknown), `dbtool_list_databases`, `dbtool_list_tables` (including views), `dbtool_describe_table` (columns / indexes / foreign keys), `dbtool_sample_rows` (≤20 rows per page, paginated), `dbtool_query` (single bounded read-only SQL), `dbtool_aggregate` (read-only MongoDB pipelines). Definitions and scope checks are shared between native LM tools and MCP.
 
 **Scope**: a connection attachment allows the whole connection; a database attachment is limited to that database (explicit references to other schemas are rejected); a table attachment can run read-only SQL as long as every `FROM` / `JOIN` table is attached. MongoDB does not support SQL — use `dbtool_aggregate` instead.
 
 **Safety**: `dbtool_query` accepts a single read-only SQL statement (SELECT/WITH/EXPLAIN/SHOW/DESC/PRAGMA) and requires `LIMIT` or aggregation (`GROUP BY` / `COUNT` / ...); unbounded full scans and writes are rejected. `dbtool_aggregate` requires `$limit` / `$group` / `$count`, rejects `$out` / `$merge` and other system-state stages, and validates `$lookup` targets. Neither context nor tools ever expose passwords or tokens. The status bar shows the reference count; click it or run `Database Tool: Clear AI Chat Database References` to clear.
+
+**Controlled AI writes (optional)**: with `dbtool.ai.enableWrite = true`, official VSCode additionally exposes `dbtool_preview_change` / `dbtool_apply_change` as host-only tools (never registered in the MCP child process). Preview returns the SQL and risk level; execution requires an explicit modal confirmation. Read-only connections and connections marked `production` are blocked by default (opt in via `dbtool.ai.allowProductionWrite`).
+
+### 12. Native SQL files & developer workflow
+
+- **Run `.sql` files directly**: CodeLens offers *Run All / Run Statement / Bind Connection / Explain Last Error*. Bind with `-- @connection: <name>` and `-- @database: <db>` headers; results go to the **fdb2 SQL Results** output channel, and writes follow the same read-only / production / confirmation policy. Errors can be handed to AI chat with one click.
+- **Result delivery**: `Database Tool: Export Last Query Result` (CSV / Markdown / JSON / SQL INSERT) and `Insert Last Result into Editor`.
+- **Schema Diff**: `Database Tool: Compare Schemas & Preview Migration` compares two connections/databases and generates migration DDL you can save, apply statement-by-statement with confirmation, or ask AI to explain.
+- **Full export formats**: tree context menu *Export Table / Schema…* supports CSV / Excel / JSON / SQL data plus single-table and whole-database DDL.
+- **SSH tunnels**: `Database Tool: Start SSH Tunnel` uses the system `ssh -L` with `~/.ssh/config` aliases and key auth (no extra npm dependency); status bar lets you manage tunnels and create a connection pointing at the tunnel port.
+- **Query history & slow queries**: `Query History` replays / copies / sends SQL to AI; `Slow Queries` reads backend-captured slow queries. Connections are briefly cached (3s) and `Open Workbench in Split View` enables side-by-side comparison.
 
 ---
 
@@ -194,6 +205,8 @@ Open **Settings → Extensions → Database Tool** (or add to `settings.json`):
 | --- | --- | --- | --- |
 | `dbtool.queryLimit` | number | `200` | Default page size for table data (used when the page does not specify one). |
 | `dbtool.dataDir` | string | `""` (empty) | Directory for connection config & cache. Empty = reuse the desktop `db_tool` `~/.fdb2` (so existing connections are shared). |
+| `dbtool.ai.enableWrite` | boolean | `false` | Expose controlled AI write tools; every execution still requires modal confirmation. |
+| `dbtool.ai.allowProductionWrite` | boolean | `false` | Allow writes on connections marked `production`. |
 
 Example:
 ```json

@@ -12,7 +12,10 @@ import {
   linkExportJob,
   getExportJobRoute
 } from './service/database/export-progress';
-import { dataModelOf } from './core/dialect';
+import { dataModelOf, getDialectInfo } from './core/dialect';
+import { canonicalizeTableEntity } from './core/schema/canonical';
+import { diffTable } from './core/schema/diff';
+import { emitAlterDdl, emitCreateDdl } from './core/schema/ddl-emitter';
 import { getDataDir, getDataPath, ensureDataDir } from './utils/data-dir';
 import { ClickHouseService } from './service/database/clickhouse.service';
 
@@ -176,9 +179,36 @@ export function splitProxyId(connId: string): { proxyId: string; remoteConnId: s
   };
 }
 
-/** 判断是否为指向远程的复合 id（proxyId::remoteConnId） */
-async function resolveRemoteProxy(pathname: string, body: any): Promise<{ proxyConn: any; remoteConnId: string } | null> {
+/** 判断是否为指向远程的复合 id（proxyId::remoteConnId）；compareSchemas 使用 source/target 两个 id */
+async function resolveRemoteProxy(
+  pathname: string,
+  body: any
+): Promise<{ proxyConn: any; remoteConnId: string; forwardedBody?: any } | null> {
   if (LOCAL_ONLY_ROUTES.has(pathname)) return null;
+  if (pathname === '/api/database/compareSchemas') {
+    const srcId = String(body?.source?.id || '');
+    const dstId = String(body?.target?.id || '');
+    const srcParts = splitProxyId(srcId);
+    const dstParts = splitProxyId(dstId);
+    if (!srcParts && !dstParts) return null;
+    if (!srcParts || !dstParts) {
+      throw new Error('结构对比不支持一端本地、一端远程代理，请选择同一远程服务下的两个连接');
+    }
+    if (srcParts.proxyId !== dstParts.proxyId) {
+      throw new Error('结构对比不支持跨不同远程代理服务，请选择同一远程服务下的两个连接');
+    }
+    const proxyConn = await connectionService.getConnectionById(srcParts.proxyId);
+    if (!proxyConn || !isRemoteConnection(proxyConn)) return null;
+    return {
+      proxyConn,
+      remoteConnId: '',
+      forwardedBody: {
+        ...body,
+        source: { ...body.source, id: srcParts.remoteConnId },
+        target: { ...body.target, id: dstParts.remoteConnId },
+      },
+    };
+  }
   const connId = extractConnId(pathname, body);
   if (!connId || !connId.includes(REMOTE_ID_SEP)) return null;
   const parts = splitProxyId(connId);
@@ -347,7 +377,8 @@ async function proxyToRemote(
   remoteConnId: string,
   pathname: string,
   body: any,
-  chain: string[] = []
+  chain: string[] = [],
+  bodyOverride?: any
 ): Promise<any> {
   const base = remoteBaseOf(proxyConn);
   if (!base) throw new Error('远程代理连接缺少 remoteUrl');
@@ -362,7 +393,7 @@ async function proxyToRemote(
     parts[3] = remoteConnId;
     targetPath = '/' + parts.join('/');
   }
-  const targetBody = { ...body, id: remoteConnId };
+  const targetBody = bodyOverride ?? { ...body, id: remoteConnId };
   // 大表导出可能远超默认 60s，避免代理链路先把请求掐断
   const timeoutMs = /\/api\/database\/exportTableDataTo/i.test(pathname) ? 30 * 60 * 1000 : 60000;
   const env = await postRemote(
@@ -872,7 +903,14 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
         });
         forwardedBody = { ...body, options: { ...(body.options || {}), jobId: remoteJobId } };
       }
-      return await proxyToRemote(proxy.proxyConn, proxy.remoteConnId, pathname, forwardedBody, chainFromHeaders(headers));
+      return await proxyToRemote(
+        proxy.proxyConn,
+        proxy.remoteConnId,
+        pathname,
+        forwardedBody,
+        chainFromHeaders(headers),
+        proxy.forwardedBody
+      );
     }
 
     // 对「远程代理配置」本身做数据操作时给出明确提示（配置本身的增删改是允许的）
@@ -1130,6 +1168,84 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       if (!id || !databaseName || !tableName) throw Error('Missing parameters: id, databaseName, tableName');
       const schema = await databaseService.exportTableSchema(id, databaseName, tableName);
       return { success: true, schema };
+    }
+
+    // /api/database/compareSchemas —— 纯计算：source(基准) → target(目标态) 的结构差异与迁移 DDL
+    if (pathname === '/api/database/compareSchemas') {
+      const src = body?.source || {};
+      const dst = body?.target || {};
+      const srcId = requireStringParam(src.id, 'source.id');
+      const dstId = requireStringParam(dst.id, 'target.id');
+      const srcDb = requireStringParam(src.database, 'source.database');
+      const dstDb = requireStringParam(dst.database, 'target.database');
+      const [srcCfg, dstCfg] = await Promise.all([
+        connectionService.getConnectionById(srcId),
+        connectionService.getConnectionById(dstId),
+      ]);
+      if (dataModelOf(String(srcCfg?.type)) === 'document' || dataModelOf(String(dstCfg?.type)) === 'document') {
+        throw new Error('文档数据库（MongoDB）没有固定表结构，不支持 Schema Diff');
+      }
+      const srcDs = await databaseService['connectionService'].getActiveConnection(srcId, srcDb);
+      const dstDs = await databaseService['connectionService'].getActiveConnection(dstId, dstDb);
+      const srcKind = getDialectInfo(String(srcDs.options.type)).kind;
+      const dstKind = getDialectInfo(String(dstDs.options.type)).kind;
+      const srcSvc = databaseService['getDatabaseService'](String(srcDs.options.type));
+      const dstSvc = databaseService['getDatabaseService'](String(dstDs.options.type));
+      const [srcTableList, dstTableList] = await Promise.all([
+        srcSvc.getTables(srcDs, srcDb),
+        dstSvc.getTables(dstDs, dstDb),
+      ]);
+      const byName = (list: any[]) => new Map<string, any>((list || []).map((t) => [String(t?.name ?? ''), t]));
+      const srcTables = byName(srcTableList);
+      const dstTables = byName(dstTableList);
+      const quoteIdent = (name: string) => {
+        if (dstKind === 'mysql' || dstKind === 'clickhouse') return '`' + name.replace(/`/g, '``') + '`';
+        if (dstKind === 'mssql') return '[' + name.replace(/]/g, ']]') + ']';
+        if (dstKind === 'oracle') return '"' + name.toUpperCase().replace(/"/g, '""') + '"';
+        return '"' + name.replace(/"/g, '""') + '"';
+      };
+      const added: string[] = [];
+      const dropped: string[] = [];
+      const modified: any[] = [];
+      const ddl: string[] = [];
+
+      for (const [name, dstTable] of dstTables) {
+        if (!name || srcTables.has(name)) continue;
+        const cols = await dstSvc.getColumns(dstDs, dstDb, name);
+        const canonical = canonicalizeTableEntity({ name, comment: dstTable?.comment, columns: cols });
+        added.push(name);
+        ddl.push(...emitCreateDdl(dstKind, canonical));
+      }
+      for (const name of srcTables.keys()) {
+        if (!name || dstTables.has(name)) continue;
+        dropped.push(name);
+        ddl.push(`DROP TABLE ${quoteIdent(name)};`);
+      }
+      for (const [name, srcTable] of srcTables) {
+        if (!name || !dstTables.has(name)) continue;
+        const dstTable = dstTables.get(name);
+        const [srcCols, dstCols] = await Promise.all([
+          srcSvc.getColumns(srcDs, srcDb, name),
+          dstSvc.getColumns(dstDs, dstDb, name),
+        ]);
+        const original = canonicalizeTableEntity({ name, comment: srcTable?.comment, columns: srcCols });
+        const desired = canonicalizeTableEntity({ name, comment: dstTable?.comment, columns: dstCols });
+        const changeSet = diffTable(original, desired);
+        const statements = emitAlterDdl(dstKind, original, desired);
+        if (statements.length) {
+          modified.push({ name, changeSet, ddl: statements });
+          ddl.push(...statements);
+        }
+      }
+      return {
+        source: { ...src, kind: srcKind },
+        target: { ...dst, kind: dstKind },
+        crossDialect: srcKind !== dstKind,
+        addedTables: added,
+        droppedTables: dropped,
+        modifiedTables: modified,
+        ddl,
+      };
     }
 
     // /api/database/viewLogs
