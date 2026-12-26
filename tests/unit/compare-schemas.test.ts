@@ -2,8 +2,8 @@ import { describe, expect, it, beforeAll, afterAll } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { DatabaseSync } from 'node:sqlite';
 import * as http from 'node:http';
+import { getSqliteDriver } from '../../server/service/database/sqlite-driver';
 
 describe('/api/database/compareSchemas 端到端（SQLite）', () => {
   let tmp: string;
@@ -12,7 +12,6 @@ describe('/api/database/compareSchemas 端到端（SQLite）', () => {
   beforeAll(async () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fdb2-schema-diff-'));
     process.env.DB_TOOL_DATA_DIR = tmp;
-    process.env.DB_TOOL_SQLITE_PREFER_NODE = '1';
     const srcFile = path.join(tmp, 'src.db');
     const dstFile = path.join(tmp, 'dst.db');
     for (const [file, stmts] of [
@@ -25,7 +24,7 @@ describe('/api/database/compareSchemas 端到端（SQLite）', () => {
         'CREATE TABLE orders (id INTEGER PRIMARY KEY, amount REAL)',
       ]],
     ] as Array<[string, string[]]>) {
-      const db = new DatabaseSync(file);
+      const db = new (getSqliteDriver())(file);
       for (const sql of stmts) db.exec(sql);
       db.close();
     }
@@ -38,7 +37,6 @@ describe('/api/database/compareSchemas 端到端（SQLite）', () => {
 
   afterAll(() => {
     delete process.env.DB_TOOL_DATA_DIR;
-    delete process.env.DB_TOOL_SQLITE_PREFER_NODE;
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
