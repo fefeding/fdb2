@@ -98,11 +98,11 @@
       </div>
     </div>
 
-    <div class="query-results" v-if="resultColumns.length > 0 || queryResults.length > 0 || queryError">
+    <div class="query-results" v-if="resultColumns.length > 0 || queryResults.length > 0 || queryError || executionMessage">
       <div class="results-header">
         <div class="results-info">
           <i class="bi bi-table"></i>
-          <span>查询结果</span>
+          <span>{{ executionMessage && resultColumns.length === 0 && queryResults.length === 0 ? '执行结果' : '查询结果' }}</span>
           <span class="results-count" v-if="resultColumns.length > 0 || queryResults.length > 0">
             ({{ queryResults.length }} 行)
           </span>
@@ -121,6 +121,11 @@
       </div>
 
       <div class="results-content">
+        <div class="success-message" v-if="executionMessage">
+          <i class="bi bi-check-circle"></i>
+          <span>{{ executionMessage }}</span>
+        </div>
+
         <div class="error-message" v-if="queryError">
           <i class="bi bi-exclamation-triangle"></i>
           <div>
@@ -129,7 +134,7 @@
           </div>
         </div>
         
-        <div class="results-table-wrapper" v-else>
+        <div class="results-table-wrapper" v-else-if="!queryError">
           <table class="results-table">
             <thead>
               <tr>
@@ -262,6 +267,7 @@ const resultColumns = ref<string[]>([]);
 const savedQueries = ref<SavedQuery[]>([]);
 const isExecuting = ref(false);
 const queryError = ref('');
+const executionMessage = ref('');
 const currentLine = ref(1);
 const currentColumn = ref(1);
 const showSaveDialog = ref(false);
@@ -364,6 +370,29 @@ function writePersisted(key: string, stateKey: string, value: any[]) {
 function getSqlType(sql: string): string {
   const match = sql.trim().match(/^[A-Za-z]+/);
   return match ? match[0].toUpperCase() : 'SQL';
+}
+
+/** 写语句 / DDL 通常不返回结果集，需要单独给出执行成功与影响行数反馈。 */
+const NON_QUERY_PREFIX =
+  /^(insert|update|delete|create|alter|drop|truncate|replace|merge|rename|grant|revoke|set|use|begin|commit|rollback|call|do|load\s+data)\b/i;
+
+function isNonQuerySql(sql: string): boolean {
+  const cleaned = sql
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/--[^\n]*/g, ' ')
+    .trim();
+  return NON_QUERY_PREFIX.test(cleaned);
+}
+
+/** 兼容 MySQL ResultSetHeader（affectedRows）与 SQLite changes 等写回执。 */
+function extractAffectedRows(result: any): number | undefined {
+  const items = Array.isArray(result) ? result.slice(0, 2) : [result];
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const value = item.affectedRows ?? item.changes ?? item.rowCount;
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+  }
+  return undefined;
 }
 
 function appendQueryHistory(record: Record<string, any>) {
@@ -574,6 +603,7 @@ async function executeQuery() {
   const start = Date.now();
 
   queryError.value = '';
+  executionMessage.value = '';
   queryResults.value = [];
   resultColumns.value = [];
   currentPage.value = 1;
@@ -602,21 +632,30 @@ async function executeQuery() {
       resultColumns.value = Object.keys(rows[0] || {});
     }
 
+    const durationMs = Date.now() - start;
+    let affectedRows = 0;
+    if (rawColumns.length === 0 && isNonQuerySql(sql)) {
+      affectedRows = extractAffectedRows(envelope) ?? 0;
+      queryResults.value = [];
+      resultColumns.value = [];
+      executionMessage.value = `执行成功${affectedRows > 0 ? `，影响 ${affectedRows} 行` : ''} · 耗时 ${durationMs} ms`;
+    }
+
     appendQueryHistory({
       id: String(Date.now()),
       type: getSqlType(sql),
       sql,
       timestamp: new Date().toISOString(),
-      executionTime: Date.now() - start,
+      executionTime: durationMs,
       status: 'success',
       connectionId,
       connectionName,
       isFavorite: false,
-      affectedRows: 0,
-      returnedRows: rows.length,
+      affectedRows,
+      returnedRows: queryResults.value.length,
       resultPreview: {
         columns: resultColumns.value,
-        data: rows.slice(0, 5)
+        data: queryResults.value.slice(0, 5)
       }
     });
   } catch (error: any) {
@@ -652,6 +691,7 @@ function formatSql() {
 function clearQuery() {
   querySql.value = '';
   queryError.value = '';
+  executionMessage.value = '';
   queryResults.value = [];
   currentPage.value = 1;
 }
@@ -660,6 +700,7 @@ function clearResults() {
   queryResults.value = [];
   resultColumns.value = [];
   queryError.value = '';
+  executionMessage.value = '';
 }
 
 function sortByColumn(column: string) {
@@ -1195,6 +1236,21 @@ watch(() => [props.connection?.id, props.database], ([connectionId, database]) =
 .results-content {
   flex: 1;
   overflow: hidden;
+}
+
+.success-message {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1rem 1.5rem;
+  background: var(--db-success-bg);
+  border-left: 4px solid #10b981;
+  color: var(--db-success-fg);
+}
+
+.success-message i {
+  color: #10b981;
+  font-size: 1.25rem;
 }
 
 .error-message {
