@@ -54,36 +54,33 @@
       </div>
     </div>
 
-    <!-- 工具组件展示区域 -->
-    <div class="tool-component-area" v-if="selectedTool">
-      <div class="component-header">
-        <h6 class="component-title">
-          <i :class="getToolIcon(selectedTool)"></i>
-          {{ getToolTitle(selectedTool) }}
-        </h6>
-        <div>
-          <button v-if="toolSupportsRun(selectedTool)" type="button" class="btn btn-primary btn-sm me-2" @click="runSelectedTool" :disabled="isBusy">
-            <span v-if="isBusy" class="spinner-border spinner-border-sm me-2"></span>
-            {{ $t('dbTools.runAgain') }}
-          </button>
-          <button type="button" class="btn btn-outline-secondary btn-sm" @click="closeTool">
+    <!-- 每个工具独立的弹窗工作区：打开只做参数准备，执行需用户显式点击 -->
+    <div v-if="selectedTool" class="tool-dialog-overlay" @click.self="!isBusy && closeTool()">
+      <div
+        class="tool-dialog"
+        :class="{ 'tool-dialog-wide': selectedTool === 'sync' || selectedTool === 'schedule' }"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="getToolTitle(selectedTool)"
+      >
+        <div class="tool-dialog-header">
+          <h6 class="tool-dialog-title">
+            <i :class="getToolIcon(selectedTool)"></i>
+            {{ getToolTitle(selectedTool) }}
+          </h6>
+          <span class="tool-dialog-db small text-muted text-truncate">{{ props.database || '—' }}</span>
+          <button type="button" class="btn btn-sm btn-outline-secondary ms-auto" :disabled="isBusy" @click="closeTool">
             <i class="bi bi-x"></i> {{ $t('dbTools.closeBtn') }}
           </button>
         </div>
-      </div>
 
-      <!-- 备份数据库专属界面 -->
+        <div class="tool-dialog-body">
+          <!-- 备份数据库专属界面 -->
       <div v-if="selectedTool === 'backup'" class="tool-panel">
         <p class="small text-muted mb-3">
           {{ $t('dbTools.backupDatabase') }}：<code>{{ props.database || '—' }}</code>
         </p>
-        <div class="tool-actions">
-          <button type="button" class="btn btn-primary btn-sm" @click="backupDatabase" :disabled="isBusy">
-            <span v-if="isBusy" class="spinner-border spinner-border-sm me-2"></span>
-            <i v-else class="bi bi-download"></i> {{ $t('dbTools.backupDatabase') }}
-          </button>
-        </div>
-        <div class="recent-backups mt-4" v-if="backupFiles.length">
+        <div class="recent-backups" v-if="backupFiles.length">
           <h6 class="small text-muted mb-2"><i class="bi bi-clock-history"></i> {{ $t('dbTools.recentBackups') }}</h6>
           <div class="list-group">
             <div v-for="file in backupFiles.slice(0, 8)" :key="file.path" class="list-group-item d-flex align-items-center gap-2 py-2 px-3">
@@ -151,13 +148,6 @@
             {{ $t('dbTools.selectedFile') }}{{ selectedFile.name }}
           </div>
         </template>
-        <div class="tool-actions">
-          <button type="button" class="btn btn-primary btn-sm" @click="performRestore"
-                  :disabled="isBusy || (restoreSource === 'server' ? !selectedBackupPath : !selectedFile)">
-            <span v-if="isBusy" class="spinner-border spinner-border-sm me-2"></span>
-            {{ $t('dbTools.restoreBtn') }}
-          </button>
-        </div>
       </div>
 
       <!-- 定时备份专属界面 -->
@@ -220,11 +210,34 @@
             <input id="newUserRole" type="text" class="form-control" v-model="createUserForm.role" :placeholder="$t('dbTools.rolePlaceholder')">
           </div>
         </div>
-        <div class="tool-actions mt-3">
-          <button type="button" class="btn btn-primary btn-sm" @click="performCreateUser" :disabled="isBusy || !createUserForm.username || !createUserForm.password">
-            <span v-if="isBusy" class="spinner-border spinner-border-sm me-2"></span>
-            {{ $t('dbTools.createWithConfirm') }}
-          </button>
+      </div>
+
+      <!-- 导出结构专属界面 -->
+      <div v-else-if="selectedTool === 'exportStructure'" class="tool-panel">
+        <p class="small text-muted mb-3">{{ $t('dbTools.exportHint') }}</p>
+        <div class="mb-3">
+          <label class="form-label">{{ $t('dbTools.exportScope') }}</label>
+          <div class="d-flex flex-wrap gap-3">
+            <div class="form-check">
+              <input class="form-check-input" type="radio" name="exportScope" id="exportScopeAll" value="all" v-model="exportForm.scope">
+              <label class="form-check-label" for="exportScopeAll">{{ $t('dbTools.exportScopeAll') }} <code>{{ props.database || '—' }}</code></label>
+            </div>
+            <div class="form-check">
+              <input class="form-check-input" type="radio" name="exportScope" id="exportScopeTable" value="table" v-model="exportForm.scope">
+              <label class="form-check-label" for="exportScopeTable">{{ $t('dbTools.exportScopeTable') }}</label>
+            </div>
+          </div>
+        </div>
+        <div v-if="exportForm.scope === 'table'" class="mb-3">
+          <label class="form-label" for="exportTableName">{{ $t('dbTools.selectTableLabel') }}</label>
+          <select id="exportTableName" class="form-select" v-model="exportForm.tableName">
+            <option value="">{{ $t('dbTools.selectTablePlaceholder') }}</option>
+            <option v-for="table in tables" :key="table.name" :value="table.name">{{ table.name }}</option>
+          </select>
+        </div>
+        <div class="mb-3">
+          <label class="form-label" for="exportFilename">{{ $t('dbTools.exportFilename') }}</label>
+          <input id="exportFilename" type="text" class="form-control" v-model="exportForm.filename" placeholder="schema.sql">
         </div>
       </div>
 
@@ -238,16 +251,10 @@
           <input type="file" class="form-control" @change="handleImportFileSelect" accept=".sql,text/sql,text/plain">
         </div>
         <div v-if="importFile" class="alert alert-info small py-2">{{ $t('dbTools.selectedFile') }} {{ importFile.name }}</div>
-        <div class="tool-actions">
-          <button type="button" class="btn btn-primary btn-sm" @click="performImport" :disabled="!importFile || isBusy">
-            <span v-if="isBusy" class="spinner-border spinner-border-sm me-2"></span>
-            {{ $t('dbTools.importAndExecute') }}
-          </button>
-        </div>
       </div>
 
       <!-- 数据同步组件 -->
-      <div v-if="selectedTool === 'sync'" class="tool-component sync-component">
+      <div v-else-if="selectedTool === 'sync'" class="tool-component sync-component">
         <!-- 源数据库配置 -->
         <div class="mb-4">
           <h6 class="text-primary mb-2"><i class="bi bi-database"></i> {{ $t('dbTools.sourceDatabase') }}</h6>
@@ -376,18 +383,43 @@
           </div>
         </div>
         
-        <!-- 操作按钮 -->
-        <div class="tool-actions">
-          <button class="btn btn-primary btn-sm" @click="performSync" :disabled="syncing || !isSyncFormValid">
-            <i class="bi bi-play-fill"></i> {{ $t('dbTools.startSync') }}
-          </button>
+      </div>
+
+      <!-- 只读查询工具：展示将要执行的 SQL，点击底部按钮才执行 -->
+      <div v-else-if="queryPreview !== null" class="tool-panel">
+        <p class="small text-muted mb-2">{{ $t('dbTools.runQueryHint') }}</p>
+        <pre class="tool-sql-preview"><code>{{ queryPreview }}</code></pre>
+        <p v-if="selectedTool === 'processList'" class="small text-muted mt-2 mb-0">
+          <i class="bi bi-info-circle me-1"></i>{{ $t('dbTools.processListHint') }}
+        </p>
+      </div>
+
+      <!-- 方言不支持时的明确提示 -->
+      <div v-else-if="unsupportedToolMessage" class="tool-panel">
+        <div class="alert alert-warning small mb-0">
+          <i class="bi bi-exclamation-triangle me-1"></i>{{ unsupportedToolMessage }}
         </div>
       </div>
-      <!-- 当前工具独立执行状态与结构化结果 -->
-      <div v-if="activeTaskForSelected" class="panel-progress">
+
+      <!-- 健康检查 -->
+      <div v-else-if="selectedTool === 'healthCheck'" class="tool-panel">
+        <p class="small text-muted mb-0">{{ $t('dbTools.healthCheckHint') }}</p>
+      </div>
+
+      <!-- 维护类工具 -->
+      <div v-else class="tool-panel">
+        <div v-if="selectedTool === 'clearLogs'" class="alert alert-warning small mb-3">
+          <i class="bi bi-exclamation-triangle me-1"></i>{{ $t('dbTools.clearLogsWarning') }}
+        </div>
+        <p v-else class="small text-muted mb-3">{{ $t('dbTools.maintenanceHint') }}</p>
+        <pre v-if="selectedTool === 'clearLogs'" class="tool-sql-preview"><code>{{ CLEAR_LOGS_SQL.join(';\n') + ';' }}</code></pre>
+      </div>
+
+      <!-- 当前工具实时进度与结构化结果 -->
+      <div v-if="activeTaskForSelected || syncing" class="panel-progress">
         <span class="spinner-border spinner-border-sm me-2"></span>
-        <span class="small">{{ activeTaskForSelected.label }} · {{ activeTaskForSelected.detail }}（{{ activeTaskForSelected.elapsed }}s）</span>
-        <div v-if="typeof activeTaskForSelected.progress === 'number'" class="progress running-progress mt-1">
+        <span class="small">{{ activeTaskForSelected?.label || getToolTitle(selectedTool) }} · {{ activeTaskForSelected?.detail || $t('dbTools.executing') }}（{{ activeTaskForSelected?.elapsed ?? 0 }}s）</span>
+        <div v-if="typeof activeTaskForSelected?.progress === 'number'" class="progress running-progress mt-1">
           <div class="progress-bar" :style="{ width: activeTaskForSelected.progress + '%' }"></div>
         </div>
       </div>
@@ -398,16 +430,42 @@
         :file-path="currentToolResult.filePath"
         :timestamp="currentToolResult.timestamp"
         :is-vscode="isVscodeWebview()"
+        :row-actions="selectedTool === 'processList' && isMySqlConnection()"
         @open-file="openResultFile"
         @reveal-file="revealResultFile"
-      />
+      >
+        <template v-if="selectedTool === 'processList' && isMySqlConnection()" #row-actions="{ row }">
+          <button
+            type="button"
+            class="btn btn-sm btn-outline-danger py-0"
+            :disabled="isBusy || processIdOf(row) === null || processIdOf(row) === currentProcessId"
+            :title="processIdOf(row) === currentProcessId ? $t('dbTools.killCurrentProcess') : $t('dbTools.killProcess')"
+            @click="killProcess(row)"
+          >
+            <i class="bi bi-x-octagon me-1"></i>{{ $t('dbTools.killProcess') }}
+          </button>
+        </template>
+      </DbToolResult>
+        </div>
+
+        <div class="tool-dialog-footer">
+          <button type="button" class="btn btn-outline-secondary btn-sm" :disabled="isBusy" @click="closeTool">
+            {{ $t('dbTools.closeBtn') }}
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" @click="runDialogAction" :disabled="dialogActionDisabled">
+            <span v-if="isBusy" class="spinner-border spinner-border-sm me-2"></span>
+            <i v-else class="bi bi-play-fill"></i>
+            {{ $t(dialogActionLabel) }}
+          </button>
+        </div>
+      </div>
     </div>
 
   </div>
 </template>
 
 <script lang="ts" setup>
-import { ref, computed, watch, onMounted } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { DatabaseService, ConnectionService } from '@/service/database';
 import { isDocumentDb } from '@/typings/database-types';
@@ -446,10 +504,13 @@ const TOOL_METHOD_LABELS: Record<string, string> = {
   analyzeTables: 'dbTools.analyzeTables',
   repairTables: 'dbTools.repairTables',
   clearLogs: 'dbTools.clearLogs',
-  runHealthCheck: 'dbTools.healthCheck',
+  checkHealth: 'dbTools.healthCheck',
   getStatistics: 'dbTools.dataStatistics',
-  executeSql: 'dbTools.execResults',
+  executeSql: 'dbTools.runQuery',
+  executeQuery: 'dbTools.runQuery',
+  syncTable: 'dbTools.dataSync',
   exportSchema: 'dbTools.exportStructure',
+  exportTableSchema: 'dbTools.exportStructure',
   importSchema: 'dbTools.importStructure'
 };
 const activeTasks = ref<Record<string, ActiveTask>>({});
@@ -496,15 +557,24 @@ const activeTaskList = computed(() =>
   }))
 );
 const isBusy = computed(() => activeTaskList.value.length > 0);
-function isToolBusy(key: string): boolean {
-  return !!activeTasks.value[key];
+const BUSY_METHOD_ALIASES: Record<string, string[]> = {
+  runHealthCheck: ['checkHealth'],
+  syncData: ['syncTable'],
+  exportSchema: ['exportTableSchema'],
+  executeQuery: ['executeSql']
+};
+function isToolBusy(methodKey: string): boolean {
+  return Object.keys(activeTasks.value).some((key) =>
+    key === methodKey || (BUSY_METHOD_ALIASES[methodKey] || []).includes(key)
+  );
 }
 
 function createTrackedService<T extends object>(service: T): T {
   return new Proxy(service, {
     get(target, prop) {
       const fn = (target as any)[prop];
-      if (typeof fn !== 'function' || typeof prop !== 'string' || prop === 'constructor' || prop.startsWith('$')) return fn;
+      // 只追踪耗时工具操作，避免表单数据加载（getTables/listBackups 等）闪出执行横幅
+      if (typeof fn !== 'function' || typeof prop !== 'string' || !TOOL_METHOD_LABELS[prop]) return fn;
       return (...args: any[]) => {
         startToolTask(prop);
         const optionsIndex = prop === 'backupDatabase' ? 2 : prop === 'restoreDatabase' ? 3 : -1;
@@ -638,6 +708,10 @@ watch(() => syncConfig.value.source.tableName, (newTableName) => {
 onMounted(() => {
   initSyncData();
   void loadServerSchedules();
+  window.addEventListener('keydown', handleKeydown);
+});
+onUnmounted(() => {
+  window.removeEventListener('keydown', handleKeydown);
 });
 
 // 监听连接ID变化，加载数据库列表
@@ -678,12 +752,8 @@ interface ToolResultState {
 }
 const toolResults = ref<Record<string, ToolResultState>>({});
 const currentToolResult = computed(() => (selectedTool.value ? toolResults.value[selectedTool.value] : undefined));
-const activeTaskForSelected = computed(() => {
-  const key = selectedTool.value;
-  if (!key) return undefined;
-  const tool = allTools.find((item) => item.key === key);
-  return activeTaskList.value.find((task) => tool && (task.key === tool.methodKey || task.key === key));
-});
+// 同时只允许一个工具执行（执行期间禁用其他入口），直接取当前活跃任务即可
+const activeTaskForSelected = computed(() => (selectedTool.value ? activeTaskList.value[0] : undefined));
 
 const restoreOptions = ref({
   dropExisting: false
@@ -747,10 +817,6 @@ function addExecutionResult(operation: string, status: 'success' | 'error' | 'in
   if (selectedTool.value) {
     toolResults.value[selectedTool.value] = { operation, status, timestamp, data, filePath };
   }
-}
-
-function clearResults() {
-  if (selectedTool.value) delete toolResults.value[selectedTool.value];
 }
 
 // 格式化错误信息
@@ -880,11 +946,7 @@ function createUserStatements(type: string, username: string, password: string, 
   }
 }
 
-function showCreateUserModal() {
-  createUserForm.value = { username: '', password: '', host: '%', role: '' };
-}
-
-function closeCreateUserModal() {
+function prepareCreateUser() {
   createUserForm.value = { username: '', password: '', host: '%', role: '' };
 }
 
@@ -937,7 +999,7 @@ async function performCreateUser() {
       statements
     });
     if (failed === 0) {
-      closeCreateUserModal();
+      prepareCreateUser();
       toast.success(t('dbTools.userCreated'));
     }
   } finally {
@@ -1018,16 +1080,100 @@ function runMySqlTool(operation: string, sql: string) {
   runSqlTool(operation, sql);
 }
 
+const TOOL_SQL = {
+  processList: 'SHOW PROCESSLIST',
+  slowQueries: 'SELECT * FROM mysql.slow_log ORDER BY start_time DESC LIMIT 10',
+  connections: 'SHOW STATUS LIKE "Threads_connected"',
+  statistics: `
+    SELECT
+      table_name as '表名',
+      table_rows as '记录数',
+      ROUND(((data_length + index_length) / 1024 / 1024), 2) as '大小(MB)'
+    FROM information_schema.tables
+    WHERE table_schema = DATABASE()
+    ORDER BY (data_length + index_length) DESC
+  `,
+  auditLog: 'SELECT * FROM mysql.general_log ORDER BY event_time DESC LIMIT 100'
+};
+const CLEAR_LOGS_SQL = [
+  'TRUNCATE TABLE mysql.slow_log',
+  'TRUNCATE TABLE mysql.general_log',
+  'FLUSH LOGS'
+];
+
 function showProcessList() {
-  runMySqlTool(t('dbTools.processList'), 'SHOW PROCESSLIST');
+  void loadCurrentProcessId();
+  runMySqlTool(t('dbTools.processList'), TOOL_SQL.processList);
+}
+
+/** 从 SHOW PROCESSLIST 行中提取正整数连接 ID（兼容 Id / ID 列名差异） */
+function processIdOf(row: Record<string, any>): number | null {
+  const entry = Object.entries(row || {}).find(([key]) => key.toLowerCase() === 'id');
+  const value = Number(entry?.[1]);
+  return Number.isInteger(value) && value > 0 ? value : null;
+}
+
+const currentProcessId = ref<number | null>(null);
+
+/** 尽力识别当前工具连接自身的进程 ID，避免误杀导致后续刷新失败 */
+async function loadCurrentProcessId() {
+  const connectionId = props.connection?.id;
+  if (!connectionId || !isMySqlConnection()) {
+    currentProcessId.value = null;
+    return;
+  }
+  try {
+    const res: any = await new DatabaseService().executeQuery(connectionId, 'SELECT CONNECTION_ID() AS id', props.database);
+    const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+    currentProcessId.value = list.length ? processIdOf(list[0]) : null;
+  } catch {
+    currentProcessId.value = null;
+  }
+}
+
+/** 终止指定 MySQL 连接：二次确认后执行 KILL，并刷新进程列表 */
+async function killProcess(row: Record<string, any>) {
+  const pid = processIdOf(row);
+  if (pid === null) return;
+  if (pid === currentProcessId.value) {
+    modal.warning(t('dbTools.killCurrentProcess'));
+    return;
+  }
+  const field = (name: string) => {
+    const entry = Object.entries(row || {}).find(([key]) => key.toLowerCase() === name);
+    return entry?.[1] == null ? '—' : String(entry[1]);
+  };
+  const confirmed = await modal.confirm(
+    t('dbTools.confirmKillProcess', {
+      id: pid,
+      user: field('user'),
+      host: field('host'),
+      command: field('command'),
+      time: field('time')
+    }),
+    { title: t('dbTools.confirmKillProcessTitle') }
+  );
+  if (!confirmed) return;
+
+  const operation = `${t('dbTools.killProcess')} #${pid}`;
+  try {
+    await databaseService.executeQuery(props.connection.id, `KILL ${pid}`, props.database);
+    const message = t('dbTools.killProcessSuccess', { id: pid });
+    addExecutionResult(operation, 'success', { message, id: pid });
+    toast.success(message);
+    showProcessList();
+  } catch (error: any) {
+    modal.error(error?.msg || error?.message || t('dbTools.killProcessFailed'));
+    addExecutionResult(operation, 'error', formatError(error));
+  }
 }
 
 function showSlowQueries() {
-  runMySqlTool(t('dbTools.slowQueries'), 'SELECT * FROM mysql.slow_log ORDER BY start_time DESC LIMIT 10');
+  runMySqlTool(t('dbTools.slowQueries'), TOOL_SQL.slowQueries);
 }
 
 function showConnectionsList() {
-  runMySqlTool(t('dbTools.connectionCount'), 'SHOW STATUS LIKE "Threads_connected"');
+  runMySqlTool(t('dbTools.connectionCount'), TOOL_SQL.connections);
 }
 
 // 数据库优化
@@ -1125,11 +1271,6 @@ async function repairTables() {
 
 async function clearLogs() {
   const operation = t('dbTools.clearLogs');
-  const logs = [
-    'TRUNCATE TABLE mysql.slow_log',
-    'TRUNCATE TABLE mysql.general_log',
-    'FLUSH LOGS'
-  ];
 
   if (!isMySqlConnection()) {
     const message = t('dbTools.mysqlOnly', { operation, type: props.connection?.type || t('common.unknown') });
@@ -1138,21 +1279,50 @@ async function clearLogs() {
     return;
   }
   // 逐条执行：清理类语句非幂等，必须在工具页内执行并回显结果
-  for (const sql of logs) {
+  for (const sql of CLEAR_LOGS_SQL) {
     await runSqlTool(`${operation} - ${sql.split(' ')[1]}`, sql);
   }
 }
 
 // 数据迁移
-/** 导出结构：调用后端 exportSchema 后用现有 saveTextFile 落盘 */
-async function showExportModal() {
+const exportForm = ref({ scope: 'all' as 'all' | 'table', tableName: '', filename: '' });
+
+function defaultSchemaFilename(): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  return `${props.database || 'schema'}-schema-${stamp}.sql`;
+}
+
+function prepareExportStructure() {
+  exportForm.value = { scope: 'all', tableName: '', filename: defaultSchemaFilename() };
+  const connectionId = props.connection?.id;
+  if (!connectionId) return;
+  void databaseService.getTables(connectionId, props.database).then((res) => {
+    if (res.ret === 0) tables.value = res.data || [];
+  }).catch((error) => {
+    console.error('加载表列表失败:', error);
+  });
+}
+
+/** 导出结构：在弹窗中确认范围与文件名后，调用后端并用现有 saveTextFile 落盘 */
+async function performExportStructure() {
   const operation = t('dbTools.exportStructure');
-  if (!props.connection?.id) {
+  const connectionId = props.connection?.id;
+  if (!connectionId) {
     modal.warning(t('dbTools.selectConnectionFirst'));
     return;
   }
+  const scope = exportForm.value.scope;
+  const tableName = exportForm.value.tableName;
+  if (scope === 'table' && !tableName) {
+    modal.warning(t('dbTools.exportSelectTable'));
+    return;
+  }
+  const rawName = exportForm.value.filename.trim() || defaultSchemaFilename();
+  const filename = /\.sql$/i.test(rawName) ? rawName : `${rawName}.sql`;
   try {
-    const res: any = await databaseService.exportSchema(props.connection.id, props.database);
+    const res: any = scope === 'table'
+      ? await databaseService.exportTableSchema(connectionId, props.database, tableName)
+      : await databaseService.exportSchema(connectionId, props.database);
     if ((res?.ret !== undefined && res.ret !== 0) || res?.success === false) {
       modal.error(res?.msg || t('dbTools.exportStructureFailed'));
       addExecutionResult(operation, 'error', formatError(res || { message: t('dbTools.exportStructureFailed') }));
@@ -1167,19 +1337,19 @@ async function showExportModal() {
       return;
     }
     const schema = rawSchema.trim();
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const filename = `${props.database || 'schema'}-schema-${stamp}.sql`;
     const saved = await saveTextFile(filename, schema, { SQL: ['sql'] });
     if (saved.cancelled) {
       addExecutionResult(operation, 'info', { message: t('dbTools.saveCancelled'), filename });
       return;
     }
+    const savedPath = saved.path || filename;
     addExecutionResult(operation, 'success', {
-      message: t('dbTools.exportStructureSuccess', { path: saved.path || filename }),
+      message: t('dbTools.exportStructureSuccess', { path: savedPath }),
       filename,
-      path: saved.path,
+      path: savedPath,
       bytes: schema.length
-    });
+    }, saved.path);
+    if (saved.path && isVscodeWebview()) vscodeNotifyExported(saved.path, 'export', true);
     toast.success(t('dbTools.exportStructureSuccessToast'));
   } catch (error: any) {
     modal.error(error?.msg || error?.message || t('dbTools.exportStructureFailed'));
@@ -1197,14 +1367,6 @@ function splitSqlStatements(text: string): string[] {
       .join('\n')
       .trim())
     .filter((part) => part.length > 0);
-}
-
-function showImportModal() {
-  importFile.value = null;
-}
-
-function closeImportModal() {
-  importFile.value = null;
 }
 
 function handleImportFileSelect(event: Event) {
@@ -1252,7 +1414,7 @@ async function performImport() {
       success,
       failed
     });
-    closeImportModal();
+    importFile.value = null;
   } catch (error: any) {
     modal.error(error?.msg || error?.message || t('dbTools.readSqlFileFailed'));
     addExecutionResult(operation, 'error', formatError(error));
@@ -1353,20 +1515,11 @@ async function runHealthCheck() {
 }
 
 function showStatistics() {
-  const sql = `
-    SELECT
-      table_name as '表名',
-      table_rows as '记录数',
-      ROUND(((data_length + index_length) / 1024 / 1024), 2) as '大小(MB)'
-    FROM information_schema.tables
-    WHERE table_schema = DATABASE()
-    ORDER BY (data_length + index_length) DESC
-  `;
-  runMySqlTool(t('dbTools.dataStatistics'), sql);
+  runMySqlTool(t('dbTools.dataStatistics'), TOOL_SQL.statistics);
 }
 
 function showAuditLog() {
-  runMySqlTool(t('dbTools.auditLog'), 'SELECT * FROM mysql.general_log ORDER BY event_time DESC LIMIT 100');
+  runMySqlTool(t('dbTools.auditLog'), TOOL_SQL.auditLog);
 }
 
 // 恢复功能
@@ -1377,11 +1530,12 @@ function formatSize(bytes: number): string {
   return `${(bytes / Math.pow(1024, index)).toFixed(1)} ${units[index]}`;
 }
 
-async function showRestoreModal() {
+async function loadRestoreData() {
   restoreSource.value = 'server';
   selectedBackupPath.value = '';
   restoreTables.value = [];
   restoreOptions.value.dropExisting = false;
+  selectedFile.value = null;
   const connectionId = props.connection?.id;
   if (!connectionId) return;
   try {
@@ -1394,12 +1548,6 @@ async function showRestoreModal() {
   } catch (error) {
     console.error('加载备份列表失败:', error);
   }
-}
-
-function closeRestoreModal() {
-  selectedFile.value = null;
-  selectedBackupPath.value = '';
-  restoreTables.value = [];
 }
 
 function handleFileSelect(event: Event) {
@@ -1506,50 +1654,127 @@ async function loadBackupFiles() {
   }
 }
 
-// 打开工具时自动查询的只读工具
-const TOOL_AUTO_RUNNERS: Record<string, () => void> = {
+// 弹窗操作：打开工具只准备参数，所有执行都通过底部主按钮显式触发
+const MYSQL_ONLY_TOOLS = ['processList', 'slowQueries', 'connections', 'statistics', 'auditLog', 'clearLogs'];
+const MAINTENANCE_TOOLS = ['optimize', 'analyze', 'repair'];
+
+const queryPreview = computed<string | null>(() => {
+  const key = selectedTool.value;
+  if (!key) return null;
+  if (key === 'userList') return userListSql(getDialect());
+  if (key === 'privileges') return privilegesSql(getDialect());
+  const sqlKey = key as keyof typeof TOOL_SQL;
+  if (Object.prototype.hasOwnProperty.call(TOOL_SQL, sqlKey)) return isMySqlConnection() ? TOOL_SQL[sqlKey] : null;
+  return null;
+});
+
+const unsupportedToolMessage = computed(() => {
+  const key = selectedTool.value;
+  if (!key) return '';
+  const type = props.connection?.type || t('common.unknown');
+  if (['userList', 'privileges'].includes(key) && !queryPreview.value) {
+    return t('dbTools.unsupportedDialect', { operation: getToolTitle(key), type });
+  }
+  if (MYSQL_ONLY_TOOLS.includes(key) && !isMySqlConnection()) {
+    return t('dbTools.mysqlOnly', { operation: getToolTitle(key), type });
+  }
+  if (MAINTENANCE_TOOLS.includes(key) && !maintenanceSupported()) {
+    return t('dbTools.maintenanceUnsupported', { operation: getToolTitle(key), type });
+  }
+  return '';
+});
+
+const DIALOG_ACTION_LABELS: Record<string, string> = {
+  backup: 'dbTools.startBackup',
+  restore: 'dbTools.restoreBtn',
+  schedule: 'dbTools.saveCurrentSchedule',
+  createUser: 'dbTools.createWithConfirm',
+  exportStructure: 'dbTools.exportAndSave',
+  importStructure: 'dbTools.importAndExecute',
+  sync: 'dbTools.startSync',
+  optimize: 'dbTools.startOptimize',
+  analyze: 'dbTools.startAnalyze',
+  repair: 'dbTools.startRepair',
+  clearLogs: 'dbTools.confirmClearLogs',
+  healthCheck: 'dbTools.startHealthCheck'
+};
+const dialogActionLabel = computed(() => {
+  const key = selectedTool.value;
+  return (key && DIALOG_ACTION_LABELS[key]) || 'dbTools.runQuery';
+});
+
+const dialogActionDisabled = computed(() => {
+  const key = selectedTool.value;
+  if (!key || isBusy.value || !props.connection?.id || !!unsupportedToolMessage.value) return true;
+  switch (key) {
+    case 'backup':
+    case 'healthCheck':
+      return false;
+    case 'restore':
+      return restoreSource.value === 'server' ? !selectedBackupPath.value : !selectedFile.value;
+    case 'schedule':
+      return !props.database;
+    case 'createUser':
+      return !createUserForm.value.username.trim() || !createUserForm.value.password;
+    case 'exportStructure':
+      return (exportForm.value.scope === 'table' && !exportForm.value.tableName) || !exportForm.value.filename.trim();
+    case 'importStructure':
+      return !importFile.value;
+    case 'sync':
+      return !isSyncFormValid.value;
+    default:
+      return false;
+  }
+});
+
+const TOOL_ACTION_RUNNERS: Record<string, () => any> = {
+  backup: backupDatabase,
+  restore: performRestore,
+  schedule: saveSchedule,
+  createUser: performCreateUser,
+  exportStructure: performExportStructure,
+  importStructure: performImport,
+  sync: performSync,
+  optimize: optimizeDatabase,
+  analyze: analyzeTables,
+  repair: repairTables,
+  clearLogs,
+  healthCheck: runHealthCheck,
   userList: showUsersList,
   privileges: showPermissionsModal,
   processList: showProcessList,
   slowQueries: showSlowQueries,
   connections: showConnectionsList,
   statistics: showStatistics,
-  auditLog: showAuditLog,
-  healthCheck: runHealthCheck,
-  exportStructure: showExportModal
+  auditLog: showAuditLog
 };
-const FORM_TOOLS = ['backup', 'restore', 'schedule', 'createUser', 'importStructure', 'sync'];
-function toolSupportsRun(toolName: string): boolean {
-  return !FORM_TOOLS.includes(toolName);
-}
 
 function openTool(toolKey: string) {
   selectedTool.value = toolKey;
+  // 只加载表单所需的列表/配置，不触发任何导出或执行
   if (toolKey === 'backup') void loadBackupFiles();
-  else if (toolKey === 'restore') void showRestoreModal();
-  else if (toolKey === 'schedule') void loadServerSchedules();
-  else if (toolKey === 'importStructure') closeImportModal();
+  else if (toolKey === 'restore') void loadRestoreData();
+  else if (toolKey === 'schedule') void prepareSchedule();
+  else if (toolKey === 'createUser') prepareCreateUser();
+  else if (toolKey === 'exportStructure') prepareExportStructure();
+  else if (toolKey === 'importStructure') importFile.value = null;
   else if (toolKey === 'sync') void initSyncData();
-  else TOOL_AUTO_RUNNERS[toolKey]?.();
+  else if (toolKey === 'processList') void loadCurrentProcessId();
 }
 
-const selectTool = openTool;
-
-function runSelectedTool() {
+function runDialogAction() {
   const key = selectedTool.value;
-  if (!key) return;
-  const runners: Record<string, () => void> = {
-    optimize: optimizeDatabase,
-    analyze: analyzeTables,
-    repair: repairTables,
-    clearLogs: clearLogs,
-    ...TOOL_AUTO_RUNNERS
-  };
-  runners[key]?.();
+  if (!key || dialogActionDisabled.value) return;
+  TOOL_ACTION_RUNNERS[key]?.();
 }
 
 function closeTool() {
+  if (isBusy.value) return;
   selectedTool.value = null;
+}
+
+function handleKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && selectedTool.value && !isBusy.value) closeTool();
 }
 
 function getToolIcon(toolName: string): string {
@@ -1709,7 +1934,7 @@ async function loadServerSchedules(): Promise<void> {
   }
 }
 
-async function showScheduleModal() {
+async function prepareSchedule() {
   await loadServerSchedules();
   const saved = backupSchedules.value.find(
     (s) => s.connectionId === props.connection?.id && s.databaseName === props.database
@@ -1718,9 +1943,6 @@ async function showScheduleModal() {
     intervalMinutes: Math.max(1, Math.floor(Number(saved?.intervalMinutes) || 60)),
     enabled: saved ? !!saved.enabled : true
   };
-}
-
-function closeScheduleModal() {
 }
 
 async function saveSchedule() {
@@ -1748,7 +1970,6 @@ async function saveSchedule() {
     addExecutionResult(t('dbTools.scheduledBackup'), 'info', {
       message: t('dbTools.scheduleSaved', { n: minutes, status })
     });
-    closeScheduleModal();
   } catch (error: any) {
     modal.error(t('dbTools.saveScheduleFailed', { msg: error?.msg || error?.message || error }));
   }
@@ -1904,113 +2125,103 @@ async function runScheduleNow(s: BackupSchedule) {
   color: var(--db-dark-color);
 }
 
-.modal {
-  background-color: rgba(0, 0, 0, 0.5);
-}
-
-.modal-dialog {
-  max-width: 600px;
-}
-
-.modal-header {
-  background: var(--db-light-color);
-  border-bottom: 1px solid var(--db-gray-medium);
-}
-
-.modal-title {
-  color: var(--db-dark-color);
-  font-weight: 600;
-}
-
-.modal-footer {
-  background: var(--db-light-color);
-  border-top: 1px solid var(--db-gray-medium);
-}
-
-/* 工具组件区域 */
-.tool-component-area {
-  border-top: 1px solid var(--db-gray-medium);
-  background: var(--db-light-color);
-}
-
-.component-header {
+/* 每个工具独立的弹窗工作区 */
+.tool-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1050;
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 6px 12px;
-  background: var(--db-bg-soft);
-  border-bottom: 1px solid var(--db-border);
-}
-
-.component-title {
-  margin: 0;
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: var(--db-dark-color);
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-}
-
-.tool-component {
-  padding: 12px;
-}
-
-.sync-component {
-  background: var(--db-surface);
-  border-radius: 4px;
-}
-
-/* 执行结果区域 */
-.execution-results {
-  border-top: 1px solid var(--db-border);
-  background: var(--db-bg-soft);
-}
-
-.results-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 6px 12px;
-  background: var(--db-bg-soft);
-  border-bottom: 1px solid var(--db-border);
-}
-
-.results-title {
-  margin: 0;
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: var(--db-dark-color);
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-}
-
-.results-content {
-  max-height: 400px;
-  overflow-y: auto;
-  padding: 8px;
-}
-
-.no-results {
-  display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
+  padding: 1rem;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.tool-dialog {
+  width: 100%;
+  max-width: 640px;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--db-border);
+  border-radius: 8px;
+  background: var(--db-surface);
+  color: var(--db-dark-color);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+  overflow: hidden;
+}
+
+.tool-dialog-wide {
+  max-width: 820px;
+}
+
+.tool-dialog-header {
+  display: flex;
+  align-items: center;
   gap: 0.5rem;
-  padding: 32px 16px;
-  color: var(--db-text-muted);
+  flex: none;
+  padding: 0.6rem 1rem;
+  background: var(--db-light-color);
+  border-bottom: 1px solid var(--db-border);
 }
 
-.no-results i {
-  font-size: 1.5rem;
-  margin-bottom: 0;
-  opacity: 0.5;
-}
-
-.no-results p {
+.tool-dialog-title {
   margin: 0;
-  font-size: 0.8125rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--db-dark-color);
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.tool-dialog-db {
+  max-width: 40%;
+}
+
+.tool-dialog-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+}
+
+.tool-dialog-body .tool-panel,
+.tool-dialog-body .tool-component {
+  padding: 1rem 0.875rem;
+}
+
+.tool-dialog-body .tool-component.sync-component {
+  background: var(--db-surface);
+}
+
+.tool-dialog-body .panel-progress {
+  margin: 0 0.875rem 0.5rem;
+}
+
+.tool-dialog-body .tool-result {
+  margin: 0 0.875rem 0.875rem;
+}
+
+.tool-sql-preview {
+  margin: 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--db-border);
+  border-radius: 5px;
+  background: var(--db-bg-soft);
+  color: var(--db-dark-color);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.tool-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  flex: none;
+  padding: 0.6rem 1rem;
+  background: var(--db-light-color);
+  border-top: 1px solid var(--db-border);
 }
 
 .tool-running-banner {
@@ -2051,149 +2262,4 @@ async function runScheduleNow(s: BackupSchedule) {
   height: 4px;
 }
 
-.result-file-actions {
-  margin-bottom: 0.75rem;
-  padding-bottom: 0.75rem;
-  border-bottom: 1px dashed var(--db-gray-medium);
-}
-
-.result-file-path {
-  color: var(--db-darker-color);
-}
-
-.result-item {
-  margin-bottom: 0.5rem;
-  border: 1px solid var(--db-border);
-  border-radius: 6px;
-  background: var(--db-surface);
-  overflow: hidden;
-  transition: box-shadow 0.2s;
-}
-
-.result-item:hover {
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-}
-
-.result-item.result-success {
-  border-left: 4px solid #22c55e;
-}
-
-.result-item.result-error {
-  border-left: 4px solid #ef4444;
-}
-
-.result-item.result-info {
-  border-left: 4px solid #3b82f6;
-}
-
-.result-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 0.75rem 1rem;
-  cursor: pointer;
-  background: var(--db-surface);
-  transition: background 0.2s;
-}
-
-.result-header:hover {
-  background: var(--db-light-color);
-}
-
-.result-title {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  flex: 1;
-}
-
-.result-title i {
-  font-size: 1.1rem;
-}
-
-.operation-name {
-  font-weight: 600;
-  color: var(--db-dark-color);
-  font-size: 0.95rem;
-}
-
-.operation-time {
-  color: var(--db-darker-color);
-  font-size: 0.85rem;
-  margin-left: auto;
-}
-
-.toggle-icon {
-  transition: transform 0.2s;
-  color: var(--db-gray-dark);
-  font-size: 0.9rem;
-}
-
-.toggle-icon.expanded {
-  transform: rotate(180deg);
-}
-
-.result-body {
-  padding: 1rem;
-  background: var(--db-bg-soft4);
-  border-top: 1px solid var(--db-gray-medium);
-}
-
-.result-body pre {
-  margin: 0;
-  font-size: 0.85rem;
-  line-height: 1.5;
-  max-height: 300px;
-  overflow: auto;
-}
-
-.result-body code {
-  font-family: 'Fira Code', 'Consolas', 'Monaco', monospace;
-}
-
-/* JSON 语法高亮 - 不使用 scoped 以确保 v-html 内容能应用样式 */
-:deep(.json-key) {
-  color: var(--db-json-key);
-  font-weight: 500;
-}
-
-:deep(.json-string) {
-  color: var(--db-json-string);
-}
-
-:deep(.json-number) {
-  color: var(--db-json-number);
-}
-
-:deep(.json-boolean) {
-  color: var(--db-json-boolean);
-}
-
-:deep(.json-null) {
-  color: var(--db-json-null);
-}
-
-/* 滚动条样式 */
-.results-content::-webkit-scrollbar,
-.result-body pre::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-.results-content::-webkit-scrollbar-track,
-.result-body pre::-webkit-scrollbar-track {
-  background: var(--db-gray-light);
-  border-radius: 4px;
-}
-
-.results-content::-webkit-scrollbar-thumb,
-.result-body pre::-webkit-scrollbar-thumb {
-  background: var(--db-gray-medium);
-  border-radius: 4px;
-}
-
-.results-content::-webkit-scrollbar-thumb:hover,
-.result-body pre::-webkit-scrollbar-thumb:hover {
-  background: var(--db-text-faint);
-}
 </style>

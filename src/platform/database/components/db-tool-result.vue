@@ -36,12 +36,16 @@
           <thead>
             <tr>
               <th v-for="col in columns" :key="col" class="text-nowrap">{{ col }}</th>
+              <th v-if="rowActions" class="text-nowrap">{{ t('common.operation') }}</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="(row, index) in rows" :key="index">
               <td v-for="col in columns" :key="col" :title="cellText(row[col])" class="cell-clamp">
                 {{ cellText(row[col]) }}
+              </td>
+              <td v-if="rowActions" class="text-nowrap">
+                <slot name="row-actions" :row="row" />
               </td>
             </tr>
           </tbody>
@@ -63,6 +67,8 @@ const props = defineProps<{
   filePath?: string;
   timestamp?: string;
   isVscode?: boolean;
+  /** 是否在表格末尾显示行操作列（由调用方通过 #row-actions 插槽填充） */
+  rowActions?: boolean;
 }>();
 
 defineEmits<{
