@@ -2,7 +2,9 @@ import { DataSource } from 'typeorm';
 import * as fs from 'fs';
 import * as path from 'path';
 import { getDataPath } from '../../utils/data-dir';
-import { execSync } from 'child_process';
+import { isCliNotFoundError, resolveCliCommand, runShellCommand } from '../../utils/shell-command';
+import { tr } from '../../utils/i18n';
+import { logicalBackupMysql, logicalRestoreMysql } from './mysql-logical-backup';
 import { BaseDatabaseService } from './base.service';
 import { buildColumnType, formatDefaultLiteral, escapeSqlString } from './sql-type.helper';
 import {
@@ -578,19 +580,37 @@ export class MySQLService extends BaseDatabaseService {
       const password = connectionOptions.password;
       
       // 构建mysqldump命令
-      let command = `mysqldump -h ${host} -P ${port} -u ${user}`;
+      let command = `${resolveCliCommand('mysqldump')} -h ${host} -P ${port} -u ${user}`;
       if (password) {
         command += ` -p${password}`;
       }
-      command += ` ${databaseName} > ${backupFile}`;
-      
-      // 执行命令
-      execSync(command);
-      
-      return `备份成功：${backupFile}`;
+      command += ` ${databaseName} > "${backupFile}"`;
+
+      // 优先使用 mysqldump；本机缺失时自动降级为纯 Node 逻辑备份
+      const locale = options?.locale;
+      options?.onProgress?.({ text: tr(locale, '正在执行 mysqldump 导出...', 'Running mysqldump export...') });
+      try {
+        runShellCommand(command, { cli: 'mysqldump', secrets: [password], locale });
+        return tr(locale, `备份成功：${backupFile}`, `Backup succeeded: ${backupFile}`);
+      } catch (error: any) {
+        if (!isCliNotFoundError(error, 'mysqldump')) throw error;
+        console.warn('[MySQL备份] 未找到 mysqldump，自动降级为纯 Node 逻辑备份:', backupFile);
+        options?.onProgress?.({
+          text: tr(locale, '未找到 mysqldump，已切换为纯 Node 逻辑备份...', 'mysqldump not found, switching to pure Node logical backup...')
+        });
+        await logicalBackupMysql(dataSource, databaseName, backupFile, {
+          locale,
+          onProgress: options?.onProgress
+        });
+        return tr(
+          locale,
+          `备份成功（纯 Node 逻辑备份，未依赖 mysqldump）：${backupFile}`,
+          `Backup succeeded (pure Node logical backup, no mysqldump required): ${backupFile}`
+        );
+      }
     } catch (error) {
       console.error('MySQL备份失败:', error);
-      throw new Error(`备份失败: ${error.message}`);
+      throw new Error(tr(options?.locale, `备份失败: ${error.message}`, `Backup failed: ${error.message}`));
     }
   }
 
@@ -608,17 +628,28 @@ export class MySQLService extends BaseDatabaseService {
       const password = connectionOptions.password;
       
       // 构建mysql命令
-      let command = `mysql -h ${host} -P ${port} -u ${user}`;
+      let command = `${resolveCliCommand('mysql')} -h ${host} -P ${port} -u ${user}`;
       if (password) {
         command += ` -p${password}`;
       }
-      command += ` ${databaseName} < ${filePath}`;
-      
-      // 执行命令
-      execSync(command);
+      command += ` ${databaseName} < "${filePath}"`;
+
+      // 优先使用 mysql 命令；本机缺失时自动降级为纯 Node 逐条执行 SQL 文件
+      const locale = options?.locale;
+      options?.onProgress?.({ text: tr(locale, '正在执行 mysql 恢复命令...', 'Running mysql restore command...') });
+      try {
+        runShellCommand(command, { cli: 'mysql', secrets: [password], locale });
+      } catch (error: any) {
+        if (!isCliNotFoundError(error, 'mysql')) throw error;
+        console.warn('[MySQL恢复] 未找到 mysql，自动降级为纯 Node 逻辑恢复:', filePath);
+        options?.onProgress?.({
+          text: tr(locale, '未找到 mysql，已切换为纯 Node 逻辑恢复...', 'mysql not found, switching to pure Node logical restore...')
+        });
+        await logicalRestoreMysql(dataSource, filePath, options?.onProgress, locale);
+      }
     } catch (error) {
       console.error('MySQL恢复失败:', error);
-      throw new Error(`恢复失败: ${error.message}`);
+      throw new Error(tr(options?.locale, `恢复失败: ${error.message}`, `Restore failed: ${error.message}`));
     }
   }
 

@@ -2,7 +2,8 @@ import { DataSource } from 'typeorm';
 import * as fs from 'fs';
 import * as path from 'path';
 import { getDataPath } from '../../utils/data-dir';
-import { execSync } from 'child_process';
+import { resolveCliCommand, runShellCommand } from '../../utils/shell-command';
+import { tr } from '../../utils/i18n';
 import * as crypto from 'crypto';
 import { BaseDatabaseService } from './base.service';
 import { buildColumnType, formatDefaultLiteral, escapeSqlString } from './sql-type.helper';
@@ -636,19 +637,19 @@ export class OracleService extends BaseDatabaseService {
       const serviceName = connectionOptions.database || databaseName;
       
       // 构建RMAN命令
-      const rmanCommand = `rman target ${user}/${password}@${host}:${port}/${serviceName} cmdfile=${backupPath}/backup.rman`;
-      
+      const rmanCommand = `${resolveCliCommand('rman')} target ${user}/${password}@${host}:${port}/${serviceName} cmdfile="${path.join(backupPath, 'backup.rman')}"`;
+
       // 创建RMAN命令文件
       const rmanScript = `BACKUP DATABASE TO DISK '${backupFile}';`;
       fs.writeFileSync(path.join(backupPath, 'backup.rman'), rmanScript);
-      
+
       // 执行命令
-      execSync(rmanCommand);
-      
-      return `备份成功：${backupFile}`;
+      runShellCommand(rmanCommand, { cli: 'rman', secrets: [password], locale: options?.locale });
+
+      return tr(options?.locale, `备份成功：${backupFile}`, `Backup succeeded: ${backupFile}`);
     } catch (error) {
       console.error('Oracle备份失败:', error);
-      throw new Error(`备份失败: ${error.message}`);
+      throw new Error(tr(options?.locale, `备份失败: ${error.message}`, `Backup failed: ${error.message}`));
     }
   }
 
@@ -670,8 +671,8 @@ export class OracleService extends BaseDatabaseService {
       const serviceName = connectionOptions.database || databaseName;
       
       // 构建RMAN命令
-      const rmanCommand = `rman target ${user}/${password}@${host}:${port}/${serviceName} cmdfile=${backupPath}/restore.rman`;
-      
+      const rmanCommand = `${resolveCliCommand('rman')} target ${user}/${password}@${host}:${port}/${serviceName} cmdfile="${path.join(backupPath, 'restore.rman')}"`;
+
       // 创建RMAN命令文件
       const rmanScript = `
 SHUTDOWN IMMEDIATE;
@@ -681,12 +682,12 @@ RECOVER DATABASE;
 ALTER DATABASE OPEN;
 `;
       fs.writeFileSync(path.join(backupPath, 'restore.rman'), rmanScript);
-      
+
       // 执行命令
-      execSync(rmanCommand);
+      runShellCommand(rmanCommand, { cli: 'rman', secrets: [password], locale: options?.locale });
     } catch (error) {
       console.error('Oracle恢复失败:', error);
-      throw new Error(`恢复失败: ${error.message}`);
+      throw new Error(tr(options?.locale, `恢复失败: ${error.message}`, `Restore failed: ${error.message}`));
     }
   }
 

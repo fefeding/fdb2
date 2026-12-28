@@ -17,6 +17,7 @@ import { canonicalizeTableEntity } from './core/schema/canonical';
 import { diffTable } from './core/schema/diff';
 import { emitAlterDdl, emitCreateDdl } from './core/schema/ddl-emitter';
 import { getDataDir, getDataPath, ensureDataDir } from './utils/data-dir';
+import { resolveLocale, tr } from './utils/i18n';
 import { ClickHouseService } from './service/database/clickhouse.service';
 
 // 远程代理相关常量
@@ -816,8 +817,14 @@ async function runTableExport<T>(options: any, exportFn: (opts: any) => Promise<
 }
 
 // 数据库相关路由处理
-export async function handleDatabaseRoutes(pathname: string, body: any, headers?: any) {
+export async function handleDatabaseRoutes(
+  pathname: string,
+  body: any,
+  headers?: any,
+  onProgress?: (event: { text: string; progress?: number }) => void
+) {
   try {
+    const locale = resolveLocale(headers, body);
     // 远程访问令牌校验（仅当远程服务端设置了 DB_TOOL_REMOTE_TOKEN 且请求经由 HTTP 入口时生效）
     const envToken = process.env.DB_TOOL_REMOTE_TOKEN;
     if (envToken && headers) {
@@ -881,7 +888,9 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
     // 备份/恢复文件保存在执行服务的本机数据目录；经代理转发会导致文件列表与目标库不在同一台机器，故仅限本地服务端连接
     if (pathname === '/api/database/backup' || pathname === '/api/database/restore') {
       const connId = extractConnId(pathname, body);
-      if (connId && connId.includes(REMOTE_ID_SEP)) throw Error('备份与恢复仅支持本地服务端的连接，不能用于远程代理连接');
+      if (connId && connId.includes(REMOTE_ID_SEP)) {
+        throw Error(tr(locale, '备份与恢复仅支持本地服务端的连接，不能用于远程代理连接', 'Backup and restore only support local server connections, not remote proxy connections'));
+      }
     }
 
     // 复合 id（proxyId::remoteConnId）→ 转发到远程：
@@ -1261,7 +1270,11 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
       const { id, databaseName, options } = body;
       if (!id || !databaseName) throw Error('Missing parameters: id, databaseName');
       assertSafeDatabaseName(databaseName);
-      const result = await databaseService.backupDatabase(id, databaseName, options);
+      const result = await databaseService.backupDatabase(id, databaseName, {
+        ...options,
+        locale,
+        ...(onProgress ? { onProgress } : {})
+      });
       return { success: true, result };
     }
 
@@ -1331,14 +1344,18 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
 
     // 枚举服务端备份文件，供 UI 选择恢复源（备份文件属于本机资源，不接受远程代理转发）
     if (pathname === '/api/database/listBackups') {
-      if (headers && headers[REMOTE_PROXY_HEADER]) throw Error('备份文件仅允许从服务端本地访问');
+      if (headers && headers[REMOTE_PROXY_HEADER]) {
+        throw Error(tr(locale, '备份文件仅允许从服务端本地访问', 'Backup files can only be accessed from the local server'));
+      }
       if (!isTrustedLocalRequest(headers)) throw Error('Forbidden origin');
       return { files: listBackupFiles() };
     }
 
     // /api/database/restore：支持按表恢复与恢复前删表（仅 SQL 备份）
     if (pathname === '/api/database/restore') {
-      if (headers && headers[REMOTE_PROXY_HEADER]) throw Error('备份文件仅允许从服务端本地访问');
+      if (headers && headers[REMOTE_PROXY_HEADER]) {
+        throw Error(tr(locale, '备份文件仅允许从服务端本地访问', 'Backup files can only be accessed from the local server'));
+      }
       const { id, databaseName, filePath, options } = body;
       if (!id || !databaseName || !filePath) throw Error('Missing parameters: id, databaseName, filePath');
       assertSafeDatabaseName(databaseName);
@@ -1347,8 +1364,12 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
         ? options.tables.filter((name: any) => typeof name === 'string' && name.trim())
         : [];
       const sqlBackup = /\.(sql|txt)$/i.test(resolved);
-      if (tables.length && !sqlBackup) throw Error('该备份格式不支持按表恢复');
-      if (options?.dropExisting && !tables.length) throw Error('覆盖恢复需要先选择要恢复的表');
+      if (tables.length && !sqlBackup) {
+        throw Error(tr(locale, '该备份格式不支持按表恢复', 'This backup format does not support restoring selected tables'));
+      }
+      if (options?.dropExisting && !tables.length) {
+        throw Error(tr(locale, '覆盖恢复需要先选择要恢复的表', 'Select tables to restore before enabling overwrite mode'));
+      }
 
       let target = resolved;
       let tempFile = '';
@@ -1360,7 +1381,11 @@ export async function handleDatabaseRoutes(pathname: string, body: any, headers?
         if (options?.dropExisting) {
           await dropTablesBeforeRestore(id, databaseName, tables);
         }
-        await databaseService.restoreDatabase(id, databaseName, target, options);
+        await databaseService.restoreDatabase(id, databaseName, target, {
+          ...options,
+          locale,
+          ...(onProgress ? { onProgress } : {})
+        });
         reportExportRows(options?.jobId, 1, 'restoring');
         return { success: true };
       } finally {

@@ -2,7 +2,8 @@ import { DataSource } from 'typeorm';
 import * as fs from 'fs';
 import * as path from 'path';
 import { getDataPath } from '../../utils/data-dir';
-import { execSync } from 'child_process';
+import { resolveCliCommand, runShellCommand } from '../../utils/shell-command';
+import { tr } from '../../utils/i18n';
 import { BaseDatabaseService } from './base.service';
 import { buildColumnType, formatDefaultLiteral, escapeSqlString } from './sql-type.helper';
 import {
@@ -449,15 +450,19 @@ export class PostgreSQLService extends BaseDatabaseService {
       const password = connectionOptions.password;
       
       // 构建pg_dump命令
-      let command = `pg_dump -h ${host} -p ${port} -U ${user} -d ${databaseName} > ${backupFile}`;
-      
+      let command = `${resolveCliCommand('pg_dump')} -h ${host} -p ${port} -U ${user} -d ${databaseName} > "${backupFile}"`;
+
       // 执行命令
-      execSync(command, { env: { ...process.env, PGPASSWORD: password } });
-      
-      return `备份成功：${backupFile}`;
+      runShellCommand(command, {
+        cli: 'pg_dump',
+        locale: options?.locale,
+        env: { ...process.env, PGPASSWORD: password }
+      });
+
+      return tr(options?.locale, `备份成功：${backupFile}`, `Backup succeeded: ${backupFile}`);
     } catch (error) {
       console.error('PostgreSQL备份失败:', error);
-      throw new Error(`备份失败: ${error.message}`);
+      throw new Error(tr(options?.locale, `备份失败: ${error.message}`, `Backup failed: ${error.message}`));
     }
   }
 
@@ -475,13 +480,17 @@ export class PostgreSQLService extends BaseDatabaseService {
       const password = connectionOptions.password;
       
       // 构建psql命令
-      let command = `psql -h ${host} -p ${port} -U ${user} -d ${databaseName} -f ${filePath}`;
-      
+      let command = `${resolveCliCommand('psql')} -h ${host} -p ${port} -U ${user} -d ${databaseName} -f "${filePath}"`;
+
       // 执行命令
-      execSync(command, { env: { ...process.env, PGPASSWORD: password } });
+      runShellCommand(command, {
+        cli: 'psql',
+        locale: options?.locale,
+        env: { ...process.env, PGPASSWORD: password }
+      });
     } catch (error) {
       console.error('PostgreSQL恢复失败:', error);
-      throw new Error(`恢复失败: ${error.message}`);
+      throw new Error(tr(options?.locale, `恢复失败: ${error.message}`, `Restore failed: ${error.message}`));
     }
   }
 
