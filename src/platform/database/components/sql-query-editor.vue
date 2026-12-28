@@ -122,8 +122,23 @@
 
       <div class="results-content">
         <div class="success-message" v-if="executionMessage">
-          <i class="bi bi-check-circle"></i>
-          <span>{{ executionMessage }}</span>
+          <div class="success-title">
+            <i class="bi bi-check-circle"></i>
+            <strong>{{ executionMessage }}</strong>
+          </div>
+          <div class="success-details" v-if="executionDetails.length > 0">
+            <span v-for="item in executionDetails" :key="item.label" class="detail-item">
+              <em>{{ item.label }}</em>{{ item.value }}
+            </span>
+          </div>
+          <div class="receipt-sql" v-if="executionSql">
+            <em>执行语句</em>
+            <pre>{{ executionSql }}</pre>
+          </div>
+          <details class="receipt-raw" v-if="executionRaw">
+            <summary>服务端原始回执</summary>
+            <pre>{{ executionRaw }}</pre>
+          </details>
         </div>
 
         <div class="error-message" v-if="queryError">
@@ -134,7 +149,7 @@
           </div>
         </div>
         
-        <div class="results-table-wrapper" v-else-if="!queryError">
+        <div class="results-table-wrapper" v-else-if="!queryError && !executionMessage">
           <table class="results-table">
             <thead>
               <tr>
@@ -268,6 +283,9 @@ const savedQueries = ref<SavedQuery[]>([]);
 const isExecuting = ref(false);
 const queryError = ref('');
 const executionMessage = ref('');
+const executionDetails = ref<{ label: string; value: string }[]>([]);
+const executionSql = ref('');
+const executionRaw = ref('');
 const currentLine = ref(1);
 const currentColumn = ref(1);
 const showSaveDialog = ref(false);
@@ -384,15 +402,61 @@ function isNonQuerySql(sql: string): boolean {
   return NON_QUERY_PREFIX.test(cleaned);
 }
 
-/** 兼容 MySQL ResultSetHeader（affectedRows）与 SQLite changes 等写回执。 */
-function extractAffectedRows(result: any): number | undefined {
+/** 逐层解包 { ret, msg, data } 信封，兼容直连与远程代理多层包装。 */
+function unwrapEnvelope(value: any): any {
+  let cur = value;
+  for (let i = 0; i < 4 && cur && typeof cur === 'object' && !Array.isArray(cur); i++) {
+    if ('ret' in cur && 'data' in cur) cur = cur.data;
+    else break;
+  }
+  return cur;
+}
+
+interface WriteReceipt {
+  affectedRows?: number;
+  matchedRows?: number;
+  changedRows?: number;
+  insertId?: number | string;
+  warningCount?: number;
+  info?: string;
+}
+
+/** 从 MySQL info（如 "Rows matched: 1  Changed: 0  Warnings: 0"）补全匹配/变更行数。 */
+function parseMysqlInfo(info?: string): Partial<WriteReceipt> {
+  const out: Partial<WriteReceipt> = {};
+  if (typeof info !== 'string') return out;
+  const matched = info.match(/Rows matched:\s*(\d+)/i);
+  const changed = info.match(/Changed:\s*(\d+)/i);
+  const warnings = info.match(/Warnings:\s*(\d+)/i);
+  if (matched) out.matchedRows = Number(matched[1]);
+  if (changed) out.changedRows = Number(changed[1]);
+  if (warnings) out.warningCount = Number(warnings[1]);
+  return out;
+}
+
+/** 兼容 MySQL ResultSetHeader（affectedRows/info）与 SQLite changes 等写回执。 */
+function extractWriteReceipt(result: any): WriteReceipt {
   const items = Array.isArray(result) ? result.slice(0, 2) : [result];
   for (const item of items) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const value = item.affectedRows ?? item.changes ?? item.rowCount;
-    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    const keys = Object.keys(item);
+    if (!keys.some((k) => ['affectedRows', 'changes', 'rowCount', 'insertId', 'info'].includes(k))) {
+      continue;
+    }
+    const affected = item.affectedRows ?? item.changes ?? item.rowCount;
+    const info = typeof item.info === 'string' ? item.info : undefined;
+    const parsed = parseMysqlInfo(info);
+    return {
+      ...(typeof affected === 'number' && Number.isFinite(affected) ? { affectedRows: affected } : {}),
+      ...parsed,
+      ...(item.insertId !== undefined && item.insertId !== null && item.insertId !== 0
+        ? { insertId: item.insertId }
+        : {}),
+      ...(typeof item.warningCount === 'number' ? { warningCount: item.warningCount } : {}),
+      ...(info ? { info } : {}),
+    };
   }
-  return undefined;
+  return {};
 }
 
 function appendQueryHistory(record: Record<string, any>) {
@@ -604,6 +668,9 @@ async function executeQuery() {
 
   queryError.value = '';
   executionMessage.value = '';
+  executionDetails.value = [];
+  executionSql.value = '';
+  executionRaw.value = '';
   queryResults.value = [];
   resultColumns.value = [];
   currentPage.value = 1;
@@ -611,7 +678,7 @@ async function executeQuery() {
 
   try {
     const response = await databaseService.executeQuery(connectionId, sql, database);
-    const envelope = (response as any)?.data ?? response;
+    const envelope = unwrapEnvelope(response);
     const result = envelope?.columns ? envelope : (envelope?.data ?? envelope);
     const rawColumns: any[] = Array.isArray(result?.columns) ? result.columns : [];
     const rawRows: any[] = Array.isArray(result?.rows)
@@ -635,10 +702,28 @@ async function executeQuery() {
     const durationMs = Date.now() - start;
     let affectedRows = 0;
     if (rawColumns.length === 0 && isNonQuerySql(sql)) {
-      affectedRows = extractAffectedRows(envelope) ?? 0;
+      const receipt = extractWriteReceipt(envelope);
+      affectedRows = receipt.affectedRows ?? 0;
       queryResults.value = [];
       resultColumns.value = [];
-      executionMessage.value = `执行成功${affectedRows > 0 ? `，影响 ${affectedRows} 行` : ''} · 耗时 ${durationMs} ms`;
+      executionMessage.value = `执行成功${receipt.affectedRows !== undefined ? `，影响 ${receipt.affectedRows} 行` : ''} · 耗时 ${durationMs} ms`;
+      executionSql.value = sql;
+      executionDetails.value = [
+        { label: '语句类型', value: getSqlType(sql) },
+        { label: '目标', value: `${connectionName || connectionId}${database ? ' / ' + database : ''}` },
+        ...(receipt.affectedRows !== undefined ? [{ label: '影响行数', value: String(receipt.affectedRows) }] : []),
+        ...(receipt.matchedRows !== undefined ? [{ label: '匹配行数', value: String(receipt.matchedRows) }] : []),
+        ...(receipt.changedRows !== undefined ? [{ label: '变更行数', value: String(receipt.changedRows) }] : []),
+        ...(receipt.insertId !== undefined ? [{ label: '插入 ID', value: String(receipt.insertId) }] : []),
+        ...(receipt.warningCount !== undefined ? [{ label: '警告数', value: String(receipt.warningCount) }] : []),
+        { label: '耗时', value: `${durationMs} ms` },
+      ];
+      try {
+        const raw = JSON.stringify(envelope, null, 2);
+        executionRaw.value = raw && raw.length > 2000 ? raw.slice(0, 2000) + '\n…（已截断）' : raw || '';
+      } catch {
+        executionRaw.value = String(envelope ?? '');
+      }
     }
 
     appendQueryHistory({
@@ -692,6 +777,9 @@ function clearQuery() {
   querySql.value = '';
   queryError.value = '';
   executionMessage.value = '';
+  executionDetails.value = [];
+  executionSql.value = '';
+  executionRaw.value = '';
   queryResults.value = [];
   currentPage.value = 1;
 }
@@ -701,6 +789,9 @@ function clearResults() {
   resultColumns.value = [];
   queryError.value = '';
   executionMessage.value = '';
+  executionDetails.value = [];
+  executionSql.value = '';
+  executionRaw.value = '';
 }
 
 function sortByColumn(column: string) {
@@ -891,6 +982,9 @@ watch(() => [props.connection?.id, props.database], ([connectionId, database]) =
 .sql-query-editor {
   display: flex;
   flex-direction: column;
+  width: 100%;
+  flex: 1;
+  min-width: 0;
   height: 100%;
   background: var(--db-surface);
   border-radius: 12px;
@@ -1240,7 +1334,7 @@ watch(() => [props.connection?.id, props.database], ([connectionId, database]) =
 
 .success-message {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 0.75rem;
   padding: 1rem 1.5rem;
   background: var(--db-success-bg);
@@ -1248,9 +1342,63 @@ watch(() => [props.connection?.id, props.database], ([connectionId, database]) =
   color: var(--db-success-fg);
 }
 
+.success-title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 .success-message i {
   color: #10b981;
   font-size: 1.25rem;
+}
+
+.success-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  font-size: 0.8125rem;
+}
+
+.detail-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--db-border-light);
+  border-radius: 6px;
+  background: var(--db-surface);
+  color: var(--db-text-body);
+}
+
+.detail-item em,
+.receipt-sql em {
+  font-style: normal;
+  color: var(--db-text-muted);
+}
+
+.receipt-sql,
+.receipt-raw {
+  font-size: 0.8125rem;
+  color: var(--db-text-body);
+}
+
+.receipt-sql pre,
+.receipt-raw pre {
+  margin: 0.375rem 0 0 0;
+  padding: 0.625rem 0.75rem;
+  border-radius: 6px;
+  background: var(--db-bg-soft);
+  font-family: monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.receipt-raw summary {
+  cursor: pointer;
+  color: var(--db-text-muted);
 }
 
 .error-message {
