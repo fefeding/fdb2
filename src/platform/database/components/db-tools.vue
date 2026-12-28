@@ -8,122 +8,49 @@
     </div>
     
     <div class="tools-content">
-      <!-- 数据备份 -->
-      <div class="tool-section">
-        <h6 class="section-title">
-          <i class="bi bi-shield-check"></i>
-          {{ $t('dbTools.dataBackup') }}
-        </h6>
-        <div class="tool-actions">
-          <button class="btn btn-outline-secondary btn-sm" :disabled="isRemoteProxyConnection" :title="isRemoteProxyConnection ? $t('dbTools.remoteBackupUnsupported') : undefined" @click="backupDatabase">
-            <i class="bi bi-download"></i> {{ $t('dbTools.backupDatabase') }}
-          </button>
-          <button class="btn btn-outline-secondary btn-sm" :disabled="isRemoteProxyConnection" :title="isRemoteProxyConnection ? $t('dbTools.remoteBackupUnsupported') : undefined" @click="showRestoreModal">
-            <i class="bi bi-upload"></i> {{ $t('dbTools.restoreDatabase') }}
-          </button>
-          <button class="btn btn-outline-secondary btn-sm" :disabled="isRemoteProxyConnection" :title="isRemoteProxyConnection ? $t('dbTools.remoteBackupUnsupported') : undefined" @click="showScheduleModal">
-            <i class="bi bi-clock"></i> {{ $t('dbTools.scheduledBackup') }}
-          </button>
-          <span v-if="isRemoteProxyConnection" class="text-muted small ms-2">{{ $t('dbTools.remoteBackupUnsupported') }}</span>
+      <!-- 长时间工具执行的实时状态 -->
+      <div v-if="activeTaskList.length" class="tool-running-banner" role="status" aria-live="polite">
+        <div v-for="task in activeTaskList" :key="task.key" class="running-task">
+          <span class="spinner-border spinner-border-sm me-2"></span>
+          <div class="running-task-body">
+            <div class="running-task-title">
+              <strong>{{ task.label }}</strong>
+              <span class="text-muted small ms-2">{{ $t('dbTools.elapsed') }} {{ task.elapsed }}s</span>
+            </div>
+            <div class="running-task-detail">{{ task.detail }}</div>
+            <div v-if="typeof task.progress === 'number'" class="progress running-progress mt-1">
+              <div class="progress-bar" :style="{ width: task.progress + '%' }"></div>
+            </div>
+          </div>
         </div>
       </div>
 
-      <!-- 用户管理 -->
-      <div class="tool-section">
+      <div v-for="section in toolSections" :key="section.titleKey" class="tool-section">
         <h6 class="section-title">
-          <i class="bi bi-people"></i>
-          {{ $t('dbTools.userManagement') }}
+          <i :class="section.icon"></i>
+          {{ $t(section.titleKey) }}
         </h6>
-        <div class="tool-actions">
-          <button class="btn btn-outline-secondary btn-sm" @click="showUsersList">
-            <i class="bi bi-person-lines-fill"></i> {{ $t('dbTools.userList') }}
-          </button>
-          <button class="btn btn-outline-secondary btn-sm" @click="showCreateUserModal">
-            <i class="bi bi-person-plus"></i> {{ $t('dbTools.createUser') }}
-          </button>
-          <button class="btn btn-outline-secondary btn-sm" @click="showPermissionsModal">
-            <i class="bi bi-key"></i> {{ $t('dbTools.permissionMgmt') }}
+        <div class="tool-tiles">
+          <button
+            v-for="tool in section.tools"
+            :key="tool.key"
+            type="button"
+            class="tool-tile"
+            :class="{ active: selectedTool === tool.key }"
+            :disabled="isBusy || (isRemoteProxyConnection && backupOnlyTools.includes(tool.key))"
+            :title="isRemoteProxyConnection && backupOnlyTools.includes(tool.key) ? $t('dbTools.remoteBackupUnsupported') : undefined"
+            @click="openTool(tool.key)"
+          >
+            <i :class="tool.icon"></i>
+            <span class="tool-tile-label">{{ $t(tool.titleKey) }}</span>
+            <span v-if="isToolBusy(tool.methodKey)" class="spinner-border spinner-border-sm ms-auto"></span>
+            <i v-else-if="toolResults[tool.key]?.status === 'success'" class="bi bi-check-circle-fill text-success ms-auto"></i>
+            <i v-else-if="toolResults[tool.key]?.status === 'error'" class="bi bi-x-circle-fill text-danger ms-auto"></i>
           </button>
         </div>
-      </div>
-
-      <!-- 性能监控 -->
-      <div class="tool-section">
-        <h6 class="section-title">
-          <i class="bi bi-speedometer2"></i>
-          {{ $t('dbTools.perfMonitor') }}
-        </h6>
-        <div class="tool-actions">
-          <button class="btn btn-outline-secondary btn-sm" @click="showProcessList">
-            <i class="bi bi-activity"></i> {{ $t('dbTools.processList') }}
-          </button>
-          <button class="btn btn-outline-secondary btn-sm" @click="showSlowQueries">
-            <i class="bi bi-hourglass-split"></i> {{ $t('dbTools.slowQueries') }}
-          </button>
-          <button class="btn btn-outline-secondary btn-sm" @click="showConnectionsList">
-            <i class="bi bi-diagram-3"></i> {{ $t('dbTools.connectionCount') }}
-          </button>
-        </div>
-      </div>
-
-      <!-- 数据库优化 -->
-      <div class="tool-section">
-        <h6 class="section-title">
-          <i class="bi bi-gear-wide-connected"></i>
-          {{ $t('dbTools.dbOptimization') }}
-        </h6>
-        <div class="tool-actions">
-          <button class="btn btn-outline-secondary btn-sm" @click="optimizeDatabase">
-            <i class="bi bi-lightning-charge"></i> {{ $t('dbTools.optimizeDatabase') }}
-          </button>
-          <button class="btn btn-outline-secondary btn-sm" @click="analyzeTables">
-            <i class="bi bi-search"></i> {{ $t('dbTools.analyzeTables') }}
-          </button>
-          <button class="btn btn-outline-secondary btn-sm" @click="repairTables">
-            <i class="bi bi-tools"></i> {{ $t('dbTools.repairTables') }}
-          </button>
-          <button class="btn btn-outline-secondary btn-sm" @click="clearLogs">
-            <i class="bi bi-trash"></i> {{ $t('dbTools.clearLogs') }}
-          </button>
-        </div>
-      </div>
-
-      <!-- 数据迁移 -->
-      <div class="tool-section">
-        <h6 class="section-title">
-          <i class="bi bi-arrow-left-right"></i>
-          {{ $t('dbTools.dataMigration') }}
-        </h6>
-        <div class="tool-actions">
-          <button class="btn btn-outline-secondary btn-sm" @click="showExportModal">
-            <i class="bi bi-box-arrow-up-right"></i> {{ $t('dbTools.exportStructure') }}
-          </button>
-          <button class="btn btn-outline-secondary btn-sm" @click="showImportModal">
-            <i class="bi bi-box-arrow-in-down"></i> {{ $t('dbTools.importStructure') }}
-          </button>
-          <button class="btn btn-outline-secondary btn-sm" @click="selectTool('sync')">
-            <i class="bi bi-arrow-repeat"></i> {{ $t('dbTools.dataSync') }}
-          </button>
-        </div>
-      </div>
-
-      <!-- 健康检查 -->
-      <div class="tool-section">
-        <h6 class="section-title">
-          <i class="bi bi-heart-pulse"></i>
-          {{ $t('dbTools.healthCheck') }}
-        </h6>
-        <div class="tool-actions">
-          <button class="btn btn-outline-secondary btn-sm" @click="runHealthCheck">
-            <i class="bi bi-clipboard-check"></i> {{ $t('dbTools.healthCheck') }}
-          </button>
-          <button class="btn btn-outline-secondary btn-sm" @click="showStatistics">
-            <i class="bi bi-bar-chart"></i> {{ $t('dbTools.dataStatistics') }}
-          </button>
-          <button class="btn btn-outline-secondary btn-sm" @click="showAuditLog">
-            <i class="bi bi-journal-text"></i> {{ $t('dbTools.auditLog') }}
-          </button>
-        </div>
+        <span v-if="isRemoteProxyConnection && section.key === 'backup'" class="text-muted small d-block mt-2">
+          {{ $t('dbTools.remoteBackupUnsupported') }}
+        </span>
       </div>
     </div>
 
@@ -134,11 +61,191 @@
           <i :class="getToolIcon(selectedTool)"></i>
           {{ getToolTitle(selectedTool) }}
         </h6>
-        <button class="btn btn-outline-secondary btn-sm" @click="closeTool">
-          <i class="bi bi-x"></i> {{ $t('dbTools.closeBtn') }}
-        </button>
+        <div>
+          <button v-if="toolSupportsRun(selectedTool)" type="button" class="btn btn-primary btn-sm me-2" @click="runSelectedTool" :disabled="isBusy">
+            <span v-if="isBusy" class="spinner-border spinner-border-sm me-2"></span>
+            {{ $t('dbTools.runAgain') }}
+          </button>
+          <button type="button" class="btn btn-outline-secondary btn-sm" @click="closeTool">
+            <i class="bi bi-x"></i> {{ $t('dbTools.closeBtn') }}
+          </button>
+        </div>
       </div>
-      
+
+      <!-- 备份数据库专属界面 -->
+      <div v-if="selectedTool === 'backup'" class="tool-panel">
+        <p class="small text-muted mb-3">
+          {{ $t('dbTools.backupDatabase') }}：<code>{{ props.database || '—' }}</code>
+        </p>
+        <div class="tool-actions">
+          <button type="button" class="btn btn-primary btn-sm" @click="backupDatabase" :disabled="isBusy">
+            <span v-if="isBusy" class="spinner-border spinner-border-sm me-2"></span>
+            <i v-else class="bi bi-download"></i> {{ $t('dbTools.backupDatabase') }}
+          </button>
+        </div>
+        <div class="recent-backups mt-4" v-if="backupFiles.length">
+          <h6 class="small text-muted mb-2"><i class="bi bi-clock-history"></i> {{ $t('dbTools.recentBackups') }}</h6>
+          <div class="list-group">
+            <div v-for="file in backupFiles.slice(0, 8)" :key="file.path" class="list-group-item d-flex align-items-center gap-2 py-2 px-3">
+              <i class="bi bi-file-earmark-text text-primary"></i>
+              <span class="text-break flex-grow-1 small">{{ file.name }}</span>
+              <span class="text-muted small text-nowrap">{{ formatSize(file.size) }}</span>
+              <button v-if="isVscodeWebview()" type="button" class="btn btn-sm btn-outline-primary" @click="openResultFile(file.path)">
+                {{ $t('dbTools.openResultFile') }}
+              </button>
+              <button v-if="isVscodeWebview()" type="button" class="btn btn-sm btn-outline-secondary" @click="revealResultFile(file.path)">
+                {{ $t('dbTools.revealResultFile') }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 恢复数据库专属界面 -->
+      <div v-else-if="selectedTool === 'restore'" class="tool-panel">
+        <div class="mb-3">
+          <label class="form-label">{{ $t('dbTools.restoreSourceLabel') }}</label>
+          <select v-model="restoreSource" class="form-select">
+            <option value="server">{{ $t('dbTools.restoreSourceServer') }}</option>
+            <option v-if="canUseLocalFile" value="local">{{ $t('dbTools.restoreSourceLocal') }}</option>
+          </select>
+        </div>
+        <template v-if="restoreSource === 'server'">
+          <div class="mb-3">
+            <label class="form-label">{{ $t('dbTools.restoreBackupFile') }}</label>
+            <select v-model="selectedBackupPath" class="form-select">
+              <option value="">{{ $t('dbTools.restoreChooseBackup') }}</option>
+              <option v-for="file in backupFiles" :key="file.path" :value="file.path">
+                {{ file.name }} ({{ formatSize(file.size) }})
+              </option>
+            </select>
+            <div v-if="!backupFiles.length" class="form-text">{{ $t('dbTools.restoreNoBackups') }}</div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label">{{ $t('dbTools.restoreTablesLabel') }}</label>
+            <div class="restore-table-list border rounded p-2">
+              <div v-for="table in tables" :key="table.name" class="form-check">
+                <input class="form-check-input" type="checkbox" :id="'restore-' + table.name"
+                       :value="table.name" v-model="restoreTables">
+                <label class="form-check-label" :for="'restore-' + table.name">{{ table.name }}</label>
+              </div>
+              <div v-if="!tables.length" class="text-muted small">{{ $t('dbTools.restoreNoTables') }}</div>
+            </div>
+            <div class="form-text">{{ $t('dbTools.restoreTablesHint') }}</div>
+          </div>
+          <div class="mb-3 form-check">
+            <input type="checkbox" class="form-check-input" v-model="restoreOptions.dropExisting" id="dropExisting"
+                   :disabled="!restoreTables.length">
+            <label class="form-check-label" for="dropExisting">{{ $t('dbTools.dropExistingTable') }}</label>
+          </div>
+        </template>
+        <template v-else>
+          <div class="alert alert-warning small py-2">
+            {{ $t('dbTools.restoreClientNotice') }}
+            {{ $t('dbTools.restoreClientLimit') }}
+          </div>
+          <div class="mb-3">
+            <input type="file" class="form-control" @change="handleFileSelect" accept=".sql,text/sql,text/plain">
+          </div>
+          <div v-if="selectedFile" class="alert alert-info small py-2">
+            {{ $t('dbTools.selectedFile') }}{{ selectedFile.name }}
+          </div>
+        </template>
+        <div class="tool-actions">
+          <button type="button" class="btn btn-primary btn-sm" @click="performRestore"
+                  :disabled="isBusy || (restoreSource === 'server' ? !selectedBackupPath : !selectedFile)">
+            <span v-if="isBusy" class="spinner-border spinner-border-sm me-2"></span>
+            {{ $t('dbTools.restoreBtn') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 定时备份专属界面 -->
+      <div v-else-if="selectedTool === 'schedule'" class="tool-panel">
+        <p class="small text-muted mb-3">{{ $t('dbTools.scheduleHint') }}</p>
+        <div class="row g-2 align-items-end mb-3">
+          <div class="col-auto">
+            <label class="form-label" for="backupInterval">{{ $t('dbTools.intervalMinutes') }}</label>
+            <input id="backupInterval" type="number" min="1" step="1" class="form-control" v-model.number="scheduleForm.intervalMinutes">
+          </div>
+          <div class="col-auto">
+            <div class="form-check form-switch mb-2">
+              <input class="form-check-input" type="checkbox" v-model="scheduleForm.enabled" id="backupScheduleEnabled">
+              <label class="form-check-label" for="backupScheduleEnabled">{{ $t('common.enabled') }}</label>
+            </div>
+          </div>
+          <div class="col-auto">
+            <button type="button" class="btn btn-primary" :disabled="isBusy" @click="saveSchedule">{{ $t('dbTools.saveCurrentSchedule') }}</button>
+          </div>
+        </div>
+        <table class="table table-sm" v-if="backupSchedules.length">
+          <thead>
+            <tr><th>{{ $t('dbTools.scheduleConnectionDatabase') }}</th><th>{{ $t('dbTools.scheduleInterval') }}</th><th>{{ $t('common.status') }}</th><th>{{ $t('dbTools.scheduleLastRun') }}</th><th>{{ $t('common.operation') }}</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="s in backupSchedules" :key="s.id">
+              <td><code>{{ s.connectionId }}</code> / {{ s.databaseName }}</td>
+              <td>{{ $t('dbTools.minutes', { n: s.intervalMinutes }) }}</td>
+              <td>{{ s.enabled ? $t('dbTools.scheduleEnabled') : $t('dbTools.scheduleDisabled') }}</td>
+              <td>{{ s.lastRunAt ? new Date(s.lastRunAt).toLocaleString() : '—' }}</td>
+              <td class="text-nowrap">
+                <button class="btn btn-sm btn-outline-secondary me-1" :disabled="isBusy" @click="runScheduleNow(s)">{{ $t('dbTools.runNow') }}</button>
+                <button class="btn btn-sm btn-outline-secondary me-1" :disabled="isBusy" @click="toggleSchedule(s)">{{ s.enabled ? $t('dbTools.disable') : $t('dbTools.enable') }}</button>
+                <button class="btn btn-sm btn-outline-danger" :disabled="isBusy" @click="removeSchedule(s)">{{ $t('common.delete') }}</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-else class="text-muted small">{{ $t('dbTools.noSchedule') }}</div>
+      </div>
+
+      <!-- 创建用户专属界面 -->
+      <div v-else-if="selectedTool === 'createUser'" class="tool-panel">
+        <p class="small text-muted mb-2">{{ $t('dbTools.createUserHint') }}</p>
+        <div class="row g-3">
+          <div class="col-md-6">
+            <label class="form-label" for="newUserName">{{ $t('dbTools.usernameLabel') }}</label>
+            <input id="newUserName" type="text" class="form-control" v-model="createUserForm.username" :placeholder="$t('dbTools.usernameLabel')">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label" for="newUserPassword">{{ $t('dbTools.passwordLabel') }}</label>
+            <input id="newUserPassword" type="password" class="form-control" v-model="createUserForm.password" :placeholder="$t('dbTools.passwordLabel')">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label" for="newUserHost">{{ $t('dbTools.hostMySQLHint') }}</label>
+            <input id="newUserHost" type="text" class="form-control" v-model="createUserForm.host" placeholder="%">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label" for="newUserRole">{{ $t('dbTools.roleOptional') }}</label>
+            <input id="newUserRole" type="text" class="form-control" v-model="createUserForm.role" :placeholder="$t('dbTools.rolePlaceholder')">
+          </div>
+        </div>
+        <div class="tool-actions mt-3">
+          <button type="button" class="btn btn-primary btn-sm" @click="performCreateUser" :disabled="isBusy || !createUserForm.username || !createUserForm.password">
+            <span v-if="isBusy" class="spinner-border spinner-border-sm me-2"></span>
+            {{ $t('dbTools.createWithConfirm') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- SQL 文件导入专属界面 -->
+      <div v-else-if="selectedTool === 'importStructure'" class="tool-panel">
+        <p class="small text-muted mb-2">
+          {{ $t('dbTools.importSqlFileHint') }}
+          {{ $t('dbTools.importSqlFileLimit') }}
+        </p>
+        <div class="mb-3">
+          <input type="file" class="form-control" @change="handleImportFileSelect" accept=".sql,text/sql,text/plain">
+        </div>
+        <div v-if="importFile" class="alert alert-info small py-2">{{ $t('dbTools.selectedFile') }} {{ importFile.name }}</div>
+        <div class="tool-actions">
+          <button type="button" class="btn btn-primary btn-sm" @click="performImport" :disabled="!importFile || isBusy">
+            <span v-if="isBusy" class="spinner-border spinner-border-sm me-2"></span>
+            {{ $t('dbTools.importAndExecute') }}
+          </button>
+        </div>
+      </div>
+
       <!-- 数据同步组件 -->
       <div v-if="selectedTool === 'sync'" class="tool-component sync-component">
         <!-- 源数据库配置 -->
@@ -274,233 +381,26 @@
           <button class="btn btn-primary btn-sm" @click="performSync" :disabled="syncing || !isSyncFormValid">
             <i class="bi bi-play-fill"></i> {{ $t('dbTools.startSync') }}
           </button>
-          <button v-if="syncing" class="btn btn-outline-danger btn-sm" @click="stopSync">
-            <i class="bi bi-stop-fill"></i> {{ $t('dbTools.stopSync') }}
-          </button>
         </div>
       </div>
-    </div>
-
-    <!-- 执行结果展示区域 -->
-    <div class="execution-results">
-      <div class="results-header">
-        <h6 class="results-title">
-          <i class="bi bi-terminal"></i>
-          {{ $t('dbTools.execResults') }}
-        </h6>
-        <button class="btn btn-outline-secondary btn-sm" @click="clearResults">
-          <i class="bi bi-trash"></i> {{ $t('dbTools.clearBtn') }}
-        </button>
-      </div>
-      <div class="results-content" ref="resultsContentRef">
-        <div v-if="executionResults.length === 0" class="no-results">
-          <i class="bi bi-inbox"></i>
-          <p>{{ $t('dbTools.noResults') }}</p>
-        </div>
-        <div v-for="(result, index) in executionResults" :key="index" class="result-item" :class="`result-${result.status}`">
-          <div class="result-header" @click="toggleResult(index)">
-            <div class="result-title">
-              <i :class="getResultIcon(result.status)"></i>
-              <span class="operation-name">{{ result.operation }}</span>
-              <span class="operation-time">{{ result.timestamp }}</span>
-            </div>
-            <i class="bi bi-chevron-down toggle-icon" :class="{ 'expanded': result.expanded }"></i>
-          </div>
-          <div v-if="result.expanded" class="result-body">
-            <pre><code v-html="highlightJson(result.data)"></code></pre>
-          </div>
+      <!-- 当前工具独立执行状态与结构化结果 -->
+      <div v-if="activeTaskForSelected" class="panel-progress">
+        <span class="spinner-border spinner-border-sm me-2"></span>
+        <span class="small">{{ activeTaskForSelected.label }} · {{ activeTaskForSelected.detail }}（{{ activeTaskForSelected.elapsed }}s）</span>
+        <div v-if="typeof activeTaskForSelected.progress === 'number'" class="progress running-progress mt-1">
+          <div class="progress-bar" :style="{ width: activeTaskForSelected.progress + '%' }"></div>
         </div>
       </div>
-    </div>
-
-    <!-- 数据恢复模态框 -->
-    <div class="modal fade" :class="{ show: restoreModalVisible }" :style="{ display: restoreModalVisible ? 'block' : 'none', zIndex: 1055 }">
-      <div class="modal-dialog">
-        <div class="modal-content">
-          <div class="modal-header">
-            <h5 class="modal-title">{{ $t('dbTools.restoreModalTitle') }}</h5>
-            <button type="button" class="btn-close" @click="closeRestoreModal"></button>
-          </div>
-          <div class="modal-body">
-            <div class="mb-3">
-              <label class="form-label">{{ $t('dbTools.restoreSourceLabel') }}</label>
-              <select v-model="restoreSource" class="form-select">
-                <option value="server">{{ $t('dbTools.restoreSourceServer') }}</option>
-                <option v-if="canUseLocalFile" value="local">{{ $t('dbTools.restoreSourceLocal') }}</option>
-              </select>
-            </div>
-
-            <template v-if="restoreSource === 'server'">
-              <div class="mb-3">
-                <label class="form-label">{{ $t('dbTools.restoreBackupFile') }}</label>
-                <select v-model="selectedBackupPath" class="form-select">
-                  <option value="">{{ $t('dbTools.restoreChooseBackup') }}</option>
-                  <option v-for="file in backupFiles" :key="file.path" :value="file.path">
-                    {{ file.name }} ({{ formatSize(file.size) }})
-                  </option>
-                </select>
-                <div v-if="!backupFiles.length" class="form-text">{{ $t('dbTools.restoreNoBackups') }}</div>
-              </div>
-              <div class="mb-3">
-                <label class="form-label">{{ $t('dbTools.restoreTablesLabel') }}</label>
-                <div class="restore-table-list border rounded p-2">
-                  <div v-for="table in tables" :key="table.name" class="form-check">
-                    <input class="form-check-input" type="checkbox" :id="'restore-' + table.name"
-                           :value="table.name" v-model="restoreTables">
-                    <label class="form-check-label" :for="'restore-' + table.name">{{ table.name }}</label>
-                  </div>
-                  <div v-if="!tables.length" class="text-muted small">{{ $t('dbTools.restoreNoTables') }}</div>
-                </div>
-                <div class="form-text">{{ $t('dbTools.restoreTablesHint') }}</div>
-              </div>
-              <div class="mb-3 form-check">
-                <input type="checkbox" class="form-check-input" v-model="restoreOptions.dropExisting" id="dropExisting"
-                       :disabled="!restoreTables.length">
-                <label class="form-check-label" for="dropExisting">{{ $t('dbTools.dropExistingTable') }}</label>
-              </div>
-            </template>
-
-            <template v-else>
-              <div class="alert alert-warning small py-2">
-                {{ $t('dbTools.restoreClientNotice') }}
-                {{ $t('dbTools.restoreClientLimit') }}
-              </div>
-              <div class="mb-3">
-                <input type="file" class="form-control" @change="handleFileSelect" accept=".sql,text/sql,text/plain">
-              </div>
-              <div v-if="selectedFile" class="alert alert-info">
-                {{ $t('dbTools.selectedFile') }}{{ selectedFile.name }}
-              </div>
-            </template>
-          </div>
-          <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" @click="closeRestoreModal">{{ $t('common.cancel') }}</button>
-            <button type="button" class="btn btn-primary" @click="performRestore"
-                    :disabled="restoring || (restoreSource === 'server' ? !selectedBackupPath : !selectedFile)">
-              <span v-if="restoring" class="spinner-border spinner-border-sm me-2"></span>
-              {{ $t('dbTools.restoreBtn') }}
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- SQL 文件导入（结构/脚本）模态框 -->
-    <div class="modal fade" :class="{ show: importModalVisible }" :style="{ display: importModalVisible ? 'block' : 'none', zIndex: 1055 }">
-      <div class="modal-dialog">
-        <div class="modal-content">
-          <div class="modal-header">
-            <h5 class="modal-title">{{ $t('dbTools.importSqlFileTitle') }}</h5>
-            <button type="button" class="btn-close" @click="closeImportModal"></button>
-          </div>
-          <div class="modal-body">
-            <p class="small text-muted mb-2">
-              {{ $t('dbTools.importSqlFileHint') }}
-              {{ $t('dbTools.importSqlFileLimit') }}
-            </p>
-            <div class="mb-3">
-              <input type="file" class="form-control" @change="handleImportFileSelect" accept=".sql,text/sql,text/plain">
-            </div>
-            <div v-if="importFile" class="alert alert-info small py-2">{{ $t('dbTools.selectedFile') }} {{ importFile.name }}</div>
-          </div>
-          <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" @click="closeImportModal">{{ $t('common.cancel') }}</button>
-            <button type="button" class="btn btn-primary" @click="performImport" :disabled="!importFile || importing">
-              <span v-if="importing" class="spinner-border spinner-border-sm me-2"></span>
-              {{ $t('dbTools.importAndExecute') }}
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 创建用户模态框（DCL，需二次确认） -->
-    <div class="modal fade" :class="{ show: createUserModalVisible }" :style="{ display: createUserModalVisible ? 'block' : 'none', zIndex: 1055 }">
-      <div class="modal-dialog">
-        <div class="modal-content">
-          <div class="modal-header">
-            <h5 class="modal-title">{{ $t('dbTools.createUser') }}</h5>
-            <button type="button" class="btn-close" @click="closeCreateUserModal"></button>
-          </div>
-          <div class="modal-body">
-            <p class="small text-muted mb-2">{{ $t('dbTools.createUserHint') }}</p>
-            <div class="mb-3">
-              <label class="form-label" for="newUserName">{{ $t('dbTools.usernameLabel') }}</label>
-              <input id="newUserName" type="text" class="form-control" v-model="createUserForm.username" :placeholder="$t('dbTools.usernameLabel')">
-            </div>
-            <div class="mb-3">
-              <label class="form-label" for="newUserPassword">{{ $t('dbTools.passwordLabel') }}</label>
-              <input id="newUserPassword" type="password" class="form-control" v-model="createUserForm.password" :placeholder="$t('dbTools.passwordLabel')">
-            </div>
-            <div class="mb-3">
-              <label class="form-label" for="newUserHost">{{ $t('dbTools.hostMySQLHint') }}</label>
-              <input id="newUserHost" type="text" class="form-control" v-model="createUserForm.host" placeholder="%">
-            </div>
-            <div class="mb-3">
-              <label class="form-label" for="newUserRole">{{ $t('dbTools.roleOptional') }}</label>
-              <input id="newUserRole" type="text" class="form-control" v-model="createUserForm.role" :placeholder="$t('dbTools.rolePlaceholder')">
-            </div>
-          </div>
-          <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" @click="closeCreateUserModal">{{ $t('common.cancel') }}</button>
-            <button type="button" class="btn btn-primary" @click="performCreateUser" :disabled="creatingUser">
-              <span v-if="creatingUser" class="spinner-border spinner-border-sm me-2"></span>
-              {{ $t('dbTools.createWithConfirm') }}
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 定时备份（服务端调度）模态框 -->
-    <div class="modal fade" :class="{ show: scheduleModalVisible }" :style="{ display: scheduleModalVisible ? 'block' : 'none', zIndex: 1055 }">
-      <div class="modal-dialog modal-lg">
-        <div class="modal-content">
-          <div class="modal-header">
-            <h5 class="modal-title">{{ $t('dbTools.scheduledBackupServerTitle') }}</h5>
-            <button type="button" class="btn-close" @click="closeScheduleModal"></button>
-          </div>
-          <div class="modal-body">
-            <p class="small text-muted mb-3">
-              {{ $t('dbTools.scheduleHint') }}
-            </p>
-            <div class="row g-2 align-items-end mb-3">
-              <div class="col-auto">
-                <label class="form-label" for="backupInterval">{{ $t('dbTools.intervalMinutes') }}</label>
-                <input id="backupInterval" type="number" min="1" step="1" class="form-control" v-model.number="scheduleForm.intervalMinutes">
-              </div>
-              <div class="col-auto">
-                <div class="form-check form-switch mb-2">
-                  <input class="form-check-input" type="checkbox" v-model="scheduleForm.enabled" id="backupScheduleEnabled">
-                  <label class="form-check-label" for="backupScheduleEnabled">{{ $t('common.enabled') }}</label>
-                </div>
-              </div>
-              <div class="col-auto">
-                <button type="button" class="btn btn-primary" @click="saveSchedule">{{ $t('dbTools.saveCurrentSchedule') }}</button>
-              </div>
-            </div>
-            <table class="table table-sm" v-if="backupSchedules.length">
-              <thead>
-                <tr><th>{{ $t('dbTools.scheduleConnectionDatabase') }}</th><th>{{ $t('dbTools.scheduleInterval') }}</th><th>{{ $t('common.status') }}</th><th>{{ $t('dbTools.scheduleLastRun') }}</th><th>{{ $t('common.operation') }}</th></tr>
-              </thead>
-              <tbody>
-                <tr v-for="s in backupSchedules" :key="s.id">
-                  <td><code>{{ s.connectionId }}</code> / {{ s.databaseName }}</td>
-                  <td>{{ $t('dbTools.minutes', { n: s.intervalMinutes }) }}</td>
-                  <td>{{ s.enabled ? $t('dbTools.scheduleEnabled') : $t('dbTools.scheduleDisabled') }}</td>
-                  <td>{{ s.lastRunAt ? new Date(s.lastRunAt).toLocaleString() : '—' }}</td>
-                  <td class="text-nowrap">
-                    <button class="btn btn-sm btn-outline-secondary" @click="runScheduleNow(s)">{{ $t('dbTools.runNow') }}</button>
-                    <button class="btn btn-sm btn-outline-secondary" @click="toggleSchedule(s)">{{ s.enabled ? $t('dbTools.disable') : $t('dbTools.enable') }}</button>
-                    <button class="btn btn-sm btn-outline-danger" @click="removeSchedule(s)">{{ $t('common.delete') }}</button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-            <div v-else class="text-muted small">{{ $t('dbTools.noSchedule') }}</div>
-          </div>
-        </div>
-      </div>
+      <DbToolResult
+        v-if="currentToolResult"
+        :status="currentToolResult.status"
+        :data="currentToolResult.data"
+        :file-path="currentToolResult.filePath"
+        :timestamp="currentToolResult.timestamp"
+        :is-vscode="isVscodeWebview()"
+        @open-file="openResultFile"
+        @reveal-file="revealResultFile"
+      />
     </div>
 
   </div>
@@ -515,8 +415,10 @@ import { modal } from '@/utils/modal';
 import { toast } from '@/utils/toast';
 import { saveTextFile } from '@/utils/download';
 import { isVSCodeEnvironment } from '@/platform/vscode/bridge';
+import { isVscodeWebview, vscodeNotifyExported, vscodeOpenPath } from '@/platform/vscode/rpc';
+import DbToolResult from './db-tool-result.vue';
 
-const { t, te } = useI18n();
+const { t, te, locale } = useI18n();
 
 const connectionService = new ConnectionService();
 
@@ -529,10 +431,107 @@ const emit = defineEmits<{
   'execute-sql': [sql: string];
 }>();
 
-const databaseService = new DatabaseService();
+// 工具执行状态：拦截 databaseService 调用，立即展示「执行中」、耗时与后端实时进度
+interface ActiveTask {
+  key: string;
+  label: string;
+  detail: string;
+  startedAt: number;
+  progress?: number;
+}
+const TOOL_METHOD_LABELS: Record<string, string> = {
+  backupDatabase: 'dbTools.backupDatabase',
+  restoreDatabase: 'dbTools.restoreDatabase',
+  optimizeDatabase: 'dbTools.optimizeDatabase',
+  analyzeTables: 'dbTools.analyzeTables',
+  repairTables: 'dbTools.repairTables',
+  clearLogs: 'dbTools.clearLogs',
+  runHealthCheck: 'dbTools.healthCheck',
+  getStatistics: 'dbTools.dataStatistics',
+  executeSql: 'dbTools.execResults',
+  exportSchema: 'dbTools.exportStructure',
+  importSchema: 'dbTools.importStructure'
+};
+const activeTasks = ref<Record<string, ActiveTask>>({});
+const clockTick = ref(Date.now());
+let clockTimer: ReturnType<typeof setInterval> | null = null;
+
+function syncClockTimer() {
+  if (Object.keys(activeTasks.value).length && !clockTimer) {
+    clockTimer = setInterval(() => { clockTick.value = Date.now(); }, 500);
+  } else if (!Object.keys(activeTasks.value).length && clockTimer) {
+    clearInterval(clockTimer);
+    clockTimer = null;
+  }
+}
+
+function startToolTask(key: string) {
+  const labelKey = TOOL_METHOD_LABELS[key];
+  activeTasks.value[key] = {
+    key,
+    label: labelKey ? t(labelKey) : key,
+    detail: t('dbTools.executing'),
+    startedAt: Date.now()
+  };
+  syncClockTimer();
+}
+
+function updateToolTaskProgress(key: string, event: any) {
+  const task = activeTasks.value[key];
+  if (!task) return;
+  const text = typeof event === 'string' ? event : event?.text;
+  if (text) task.detail = text;
+  if (typeof event?.progress === 'number') task.progress = event.progress;
+}
+
+function finishToolTask(key: string) {
+  delete activeTasks.value[key];
+  syncClockTimer();
+}
+
+const activeTaskList = computed(() =>
+  Object.values(activeTasks.value).map((task) => ({
+    ...task,
+    elapsed: Math.max(0, Math.floor((clockTick.value - task.startedAt) / 1000))
+  }))
+);
+const isBusy = computed(() => activeTaskList.value.length > 0);
+function isToolBusy(key: string): boolean {
+  return !!activeTasks.value[key];
+}
+
+function createTrackedService<T extends object>(service: T): T {
+  return new Proxy(service, {
+    get(target, prop) {
+      const fn = (target as any)[prop];
+      if (typeof fn !== 'function' || typeof prop !== 'string' || prop === 'constructor' || prop.startsWith('$')) return fn;
+      return (...args: any[]) => {
+        startToolTask(prop);
+        const optionsIndex = prop === 'backupDatabase' ? 2 : prop === 'restoreDatabase' ? 3 : -1;
+        if (optionsIndex >= 0) {
+          const callerOptions = args[optionsIndex] && typeof args[optionsIndex] === 'object' ? args[optionsIndex] : {};
+          args[optionsIndex] = {
+            ...callerOptions,
+            onProgress: (event: any) => {
+              updateToolTaskProgress(prop, event);
+              if (typeof callerOptions.onProgress === 'function') callerOptions.onProgress(event);
+            }
+          };
+        }
+        try {
+          return Promise.resolve(fn.apply(target, args)).finally(() => finishToolTask(prop));
+        } catch (error) {
+          finishToolTask(prop);
+          throw error;
+        }
+      };
+    }
+  }) as T;
+}
+
+const databaseService = createTrackedService(new DatabaseService());
 
 // 状态管理
-const restoreModalVisible = ref(false);
 const selectedFile = ref<File | null>(null);
 const restoring = ref(false);
 const restoreSource = ref<'server' | 'local'>('server');
@@ -543,9 +542,56 @@ const isRemoteProxyConnection = computed(() => !!(props.connection as any)?._rem
 const backupFiles = ref<Array<{ name: string; path: string; size: number; createdAt: number }>>([]);
 const selectedBackupPath = ref('');
 const restoreTables = ref<string[]>([]);
-const resultsContentRef = ref<HTMLElement | null>(null);
-
-// 工具组件状态
+// 工具组件状态：每个工具拥有独立工作区与独立结果
+interface ToolDef { key: string; icon: string; titleKey: string; methodKey: string }
+interface ToolSectionDef { key: string; icon: string; titleKey: string; tools: ToolDef[] }
+const toolSections: ToolSectionDef[] = [
+  {
+    key: 'backup', icon: 'bi bi-shield-check', titleKey: 'dbTools.dataBackup', tools: [
+      { key: 'backup', icon: 'bi bi-download', titleKey: 'dbTools.backupDatabase', methodKey: 'backupDatabase' },
+      { key: 'restore', icon: 'bi bi-upload', titleKey: 'dbTools.restoreDatabase', methodKey: 'restoreDatabase' },
+      { key: 'schedule', icon: 'bi bi-clock', titleKey: 'dbTools.scheduledBackup', methodKey: 'saveSchedule' }
+    ]
+  },
+  {
+    key: 'users', icon: 'bi bi-people', titleKey: 'dbTools.userManagement', tools: [
+      { key: 'userList', icon: 'bi bi-person-lines-fill', titleKey: 'dbTools.userList', methodKey: 'executeQuery' },
+      { key: 'createUser', icon: 'bi bi-person-plus', titleKey: 'dbTools.createUser', methodKey: 'executeQuery' },
+      { key: 'privileges', icon: 'bi bi-key', titleKey: 'dbTools.permissionMgmt', methodKey: 'executeQuery' }
+    ]
+  },
+  {
+    key: 'monitor', icon: 'bi bi-speedometer2', titleKey: 'dbTools.perfMonitor', tools: [
+      { key: 'processList', icon: 'bi bi-activity', titleKey: 'dbTools.processList', methodKey: 'executeQuery' },
+      { key: 'slowQueries', icon: 'bi bi-hourglass-split', titleKey: 'dbTools.slowQueries', methodKey: 'executeQuery' },
+      { key: 'connections', icon: 'bi bi-diagram-3', titleKey: 'dbTools.connectionCount', methodKey: 'executeQuery' }
+    ]
+  },
+  {
+    key: 'optimization', icon: 'bi bi-gear-wide-connected', titleKey: 'dbTools.dbOptimization', tools: [
+      { key: 'optimize', icon: 'bi bi-lightning-charge', titleKey: 'dbTools.optimizeDatabase', methodKey: 'optimizeDatabase' },
+      { key: 'analyze', icon: 'bi bi-search', titleKey: 'dbTools.analyzeTables', methodKey: 'analyzeTables' },
+      { key: 'repair', icon: 'bi bi-tools', titleKey: 'dbTools.repairTables', methodKey: 'repairTables' },
+      { key: 'clearLogs', icon: 'bi bi-trash', titleKey: 'dbTools.clearLogs', methodKey: 'executeSql' }
+    ]
+  },
+  {
+    key: 'migration', icon: 'bi bi-arrow-left-right', titleKey: 'dbTools.dataMigration', tools: [
+      { key: 'exportStructure', icon: 'bi bi-box-arrow-up-right', titleKey: 'dbTools.exportStructure', methodKey: 'exportSchema' },
+      { key: 'importStructure', icon: 'bi bi-box-arrow-in-down', titleKey: 'dbTools.importStructure', methodKey: 'executeQuery' },
+      { key: 'sync', icon: 'bi bi-arrow-repeat', titleKey: 'dbTools.dataSync', methodKey: 'syncData' }
+    ]
+  },
+  {
+    key: 'health', icon: 'bi bi-heart-pulse', titleKey: 'dbTools.healthCheck', tools: [
+      { key: 'healthCheck', icon: 'bi bi-clipboard-check', titleKey: 'dbTools.healthCheck', methodKey: 'runHealthCheck' },
+      { key: 'statistics', icon: 'bi bi-bar-chart', titleKey: 'dbTools.dataStatistics', methodKey: 'executeQuery' },
+      { key: 'auditLog', icon: 'bi bi-journal-text', titleKey: 'dbTools.auditLog', methodKey: 'executeQuery' }
+    ]
+  }
+];
+const allTools = toolSections.flatMap((section) => section.tools);
+const backupOnlyTools = ['backup', 'restore', 'schedule'];
 const selectedTool = ref<string | null>(null);
 
 // 同步功能状态
@@ -622,28 +668,32 @@ watch(selectedConnectionId, (newVal) => {
   loadDatabases(newVal);
 });
 
-// 执行结果历史
-interface ExecutionResult {
+// 每个工具独立保存最近一次执行结果，不再统一堆到底部日志
+interface ToolResultState {
   operation: string;
   status: 'success' | 'error' | 'info';
   timestamp: string;
   data: any;
-  expanded: boolean;
+  filePath?: string;
 }
-
-const executionResults = ref<ExecutionResult[]>([]);
+const toolResults = ref<Record<string, ToolResultState>>({});
+const currentToolResult = computed(() => (selectedTool.value ? toolResults.value[selectedTool.value] : undefined));
+const activeTaskForSelected = computed(() => {
+  const key = selectedTool.value;
+  if (!key) return undefined;
+  const tool = allTools.find((item) => item.key === key);
+  return activeTaskList.value.find((task) => tool && (task.key === tool.methodKey || task.key === key));
+});
 
 const restoreOptions = ref({
   dropExisting: false
 });
 
 // SQL 文件导入（结构/脚本）状态
-const importModalVisible = ref(false);
 const importFile = ref<File | null>(null);
 const importing = ref(false);
 
 // 创建用户表单状态
-const createUserModalVisible = ref(false);
 const creatingUser = ref(false);
 const createUserForm = ref({
   username: '',
@@ -653,7 +703,6 @@ const createUserForm = ref({
 });
 
 // 定时备份（服务端调度）状态
-const scheduleModalVisible = ref(false);
 const scheduleForm = ref({ intervalMinutes: 60, enabled: false });
 interface BackupSchedule {
   id: string;
@@ -685,9 +734,9 @@ const isSyncFormValid = computed(() => {
   }
 });
 
-// 添加执行结果
-function addExecutionResult(operation: string, status: 'success' | 'error' | 'info', data: any) {
-  const timestamp = new Date().toLocaleString('zh-CN', {
+// 写入当前工具专属结果（替代底部统一日志）
+function addExecutionResult(operation: string, status: 'success' | 'error' | 'info', data: any, filePath?: string) {
+  const timestamp = new Date().toLocaleString(locale.value, {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -695,39 +744,13 @@ function addExecutionResult(operation: string, status: 'success' | 'error' | 'in
     minute: '2-digit',
     second: '2-digit'
   });
-
-  executionResults.value.unshift({
-    operation,
-    status,
-    timestamp,
-    data,
-    expanded: false
-  });
-
-  // 只保留最近50条记录
-  if (executionResults.value.length > 50) {
-    executionResults.value = executionResults.value.slice(0, 50);
+  if (selectedTool.value) {
+    toolResults.value[selectedTool.value] = { operation, status, timestamp, data, filePath };
   }
-
-  // 自动滚动到底部(显示最新结果在顶部,所以滚动到0)
-  setTimeout(() => {
-    if (resultsContentRef.value) {
-      resultsContentRef.value.scrollTop = 0;
-    }
-  }, 100);
 }
 
-// 清空执行结果
 function clearResults() {
-  executionResults.value = [];
-}
-
-// 切换结果展开/收起
-function toggleResult(index: number) {
-  const result = executionResults.value[index];
-  if (result) {
-    result.expanded = !result.expanded;
-  }
+  if (selectedTool.value) delete toolResults.value[selectedTool.value];
 }
 
 // 格式化错误信息
@@ -742,48 +765,33 @@ function formatError(error: any): any {
   return formatted;
 }
 
-// JSON 语法高亮
-function highlightJson(data: any): string {
-  if (data === null || data === undefined) return '';
-  const jsonStr = JSON.stringify(data, null, 2);
-  return jsonStr.replace(/("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g, function (match) {
-    let cls = 'json-number';
-    if (/^"/.test(match)) {
-      if (/:$/.test(match)) {
-        cls = 'json-key';
-      } else {
-        cls = 'json-string';
-      }
-    } else if (/true|false/.test(match)) {
-      cls = 'json-boolean';
-    } else if (/null/.test(match)) {
-      cls = 'json-null';
-    }
-    return '<span class="' + cls + '">' + match + '</span>';
-  });
-}
-
-// 获取结果图标
-function getResultIcon(status: string): string {
-  switch (status) {
-    case 'success':
-      return 'bi bi-check-circle-fill text-success';
-    case 'error':
-      return 'bi bi-x-circle-fill text-danger';
-    case 'info':
-      return 'bi bi-info-circle-fill text-info';
-    default:
-      return 'bi bi-dash-circle-fill text-secondary';
-  }
-}
-
 // 数据备份
+function extractBackupFilePath(res: any): string {
+  const raw = typeof res?.result === 'string'
+    ? res.result
+    : typeof res?.data?.result === 'string' ? res.data.result : '';
+  const match = raw.match(/^(?:备份成功[^：]*：|Backup succeeded[^:]*:\s*)(.*)$/);
+  return match ? match[1].trim() : '';
+}
+
+function openResultFile(filePath: string) {
+  if (isVscodeWebview()) vscodeOpenPath(filePath, false, true);
+}
+
+function revealResultFile(filePath: string) {
+  if (isVscodeWebview()) vscodeOpenPath(filePath, true);
+}
+
 async function backupDatabase() {
   const operation = t('dbTools.backupDatabase');
   try {
     const res = await databaseService.backupDatabase(props.connection?.id || '', props.database);
     if(res.ret === 0) {
-      addExecutionResult(operation, 'success', res);
+      const filePath = extractBackupFilePath(res);
+      addExecutionResult(operation, 'success', res, filePath);
+      if (filePath && isVscodeWebview()) {
+        vscodeNotifyExported(filePath, 'backup', true);
+      }
     } else {
       modal.error(res.msg || t('dbTools.backupFailed'));
       addExecutionResult(operation, 'error', formatError(res));
@@ -874,11 +882,10 @@ function createUserStatements(type: string, username: string, password: string, 
 
 function showCreateUserModal() {
   createUserForm.value = { username: '', password: '', host: '%', role: '' };
-  createUserModalVisible.value = true;
 }
 
 function closeCreateUserModal() {
-  createUserModalVisible.value = false;
+  createUserForm.value = { username: '', password: '', host: '%', role: '' };
 }
 
 async function performCreateUser() {
@@ -1194,11 +1201,9 @@ function splitSqlStatements(text: string): string[] {
 
 function showImportModal() {
   importFile.value = null;
-  importModalVisible.value = true;
 }
 
 function closeImportModal() {
-  importModalVisible.value = false;
   importFile.value = null;
 }
 
@@ -1373,7 +1378,6 @@ function formatSize(bytes: number): string {
 }
 
 async function showRestoreModal() {
-  restoreModalVisible.value = true;
   restoreSource.value = 'server';
   selectedBackupPath.value = '';
   restoreTables.value = [];
@@ -1393,7 +1397,6 @@ async function showRestoreModal() {
 }
 
 function closeRestoreModal() {
-  restoreModalVisible.value = false;
   selectedFile.value = null;
   selectedBackupPath.value = '';
   restoreTables.value = [];
@@ -1424,7 +1427,6 @@ async function performServerRestore() {
     });
     toast.success(message);
     addExecutionResult(operation, 'success', { message, file: selectedBackupPath.value });
-    closeRestoreModal();
   } catch (error: any) {
     modal.error(error?.msg || error?.message || t('dbTools.restoreFailed'));
     addExecutionResult(operation, 'error', formatError(error));
@@ -1486,7 +1488,6 @@ async function performRestore() {
       success,
       failed
     });
-    closeRestoreModal();
   } catch (error: any) {
     console.error('恢复失败:', error);
     modal.error(error?.msg || error?.message || t('dbTools.restoreFailed'));
@@ -1496,34 +1497,70 @@ async function performRestore() {
   }
 }
 
-// 选择工具
-function selectTool(toolName: string) {
-  selectedTool.value = toolName;
-  if (toolName === 'sync') {
-    initSyncData();
+async function loadBackupFiles() {
+  try {
+    const res = await databaseService.listBackups();
+    if (res.ret === 0) backupFiles.value = res.data?.files || [];
+  } catch (error) {
+    console.error('加载备份列表失败:', error);
   }
 }
 
-// 关闭工具
+// 打开工具时自动查询的只读工具
+const TOOL_AUTO_RUNNERS: Record<string, () => void> = {
+  userList: showUsersList,
+  privileges: showPermissionsModal,
+  processList: showProcessList,
+  slowQueries: showSlowQueries,
+  connections: showConnectionsList,
+  statistics: showStatistics,
+  auditLog: showAuditLog,
+  healthCheck: runHealthCheck,
+  exportStructure: showExportModal
+};
+const FORM_TOOLS = ['backup', 'restore', 'schedule', 'createUser', 'importStructure', 'sync'];
+function toolSupportsRun(toolName: string): boolean {
+  return !FORM_TOOLS.includes(toolName);
+}
+
+function openTool(toolKey: string) {
+  selectedTool.value = toolKey;
+  if (toolKey === 'backup') void loadBackupFiles();
+  else if (toolKey === 'restore') void showRestoreModal();
+  else if (toolKey === 'schedule') void loadServerSchedules();
+  else if (toolKey === 'importStructure') closeImportModal();
+  else if (toolKey === 'sync') void initSyncData();
+  else TOOL_AUTO_RUNNERS[toolKey]?.();
+}
+
+const selectTool = openTool;
+
+function runSelectedTool() {
+  const key = selectedTool.value;
+  if (!key) return;
+  const runners: Record<string, () => void> = {
+    optimize: optimizeDatabase,
+    analyze: analyzeTables,
+    repair: repairTables,
+    clearLogs: clearLogs,
+    ...TOOL_AUTO_RUNNERS
+  };
+  runners[key]?.();
+}
+
 function closeTool() {
   selectedTool.value = null;
 }
 
-// 获取工具图标
-function getToolIcon(toolName: string) {
-  const icons: Record<string, string> = {
-    'sync': 'bi-arrow-repeat'
-  };
-  return icons[toolName] || 'bi-gear';
+function getToolIcon(toolName: string): string {
+  return allTools.find((item) => item.key === toolName)?.icon || 'bi-gear';
 }
 
-// 获取工具标题
-function getToolTitle(toolName: string) {
-  const titles: Record<string, string> = {
-    'sync': t('dbTools.dataSyncTitle')
-  };
-  return titles[toolName] || t('dbTools.toolTitle');
+function getToolTitle(toolName: string): string {
+  const key = allTools.find((item) => item.key === toolName)?.titleKey;
+  return key ? t(key) : t('dbTools.toolTitle');
 }
+
 
 // 同步功能 - 初始化数据
 async function initSyncData() {
@@ -1681,11 +1718,9 @@ async function showScheduleModal() {
     intervalMinutes: Math.max(1, Math.floor(Number(saved?.intervalMinutes) || 60)),
     enabled: saved ? !!saved.enabled : true
   };
-  scheduleModalVisible.value = true;
 }
 
 function closeScheduleModal() {
-  scheduleModalVisible.value = false;
 }
 
 async function saveSchedule() {
@@ -1814,6 +1849,61 @@ async function runScheduleNow(s: BackupSchedule) {
   gap: 0.375rem;
 }
 
+.tool-tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.tool-tile {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 108px;
+  padding: 0.4rem 0.65rem;
+  border: 1px solid var(--db-border);
+  border-radius: 5px;
+  background: var(--db-surface);
+  color: var(--db-dark-color);
+  font-size: 0.8125rem;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.tool-tile:hover:not(:disabled) {
+  border-color: #3b82f6;
+  background: var(--db-light-color);
+}
+
+.tool-tile.active {
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 1px #3b82f6;
+  font-weight: 600;
+}
+
+.tool-tile:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.tool-panel {
+  padding: 12px;
+}
+
+.panel-progress {
+  margin: 0 12px 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #3b82f6;
+  border-radius: 5px;
+  background: rgba(59, 130, 246, 0.08);
+  color: var(--db-dark-color);
+}
+
+.recent-backups .list-group-item {
+  background: var(--db-surface);
+  border-color: var(--db-border);
+  color: var(--db-dark-color);
+}
+
 .modal {
   background-color: rgba(0, 0, 0, 0.5);
 }
@@ -1921,6 +2011,54 @@ async function runScheduleNow(s: BackupSchedule) {
 .no-results p {
   margin: 0;
   font-size: 0.8125rem;
+}
+
+.tool-running-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid #3b82f6;
+  border-left: 4px solid #3b82f6;
+  border-radius: 6px;
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.running-task {
+  display: flex;
+  align-items: flex-start;
+}
+
+.running-task-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.running-task-title {
+  font-size: 0.9rem;
+  color: var(--db-dark-color);
+}
+
+.running-task-detail {
+  font-size: 0.8125rem;
+  color: var(--db-darker-color);
+  margin-top: 0.25rem;
+  word-break: break-word;
+}
+
+.running-progress {
+  height: 4px;
+}
+
+.result-file-actions {
+  margin-bottom: 0.75rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px dashed var(--db-gray-medium);
+}
+
+.result-file-path {
+  color: var(--db-darker-color);
 }
 
 .result-item {
