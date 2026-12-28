@@ -524,7 +524,12 @@ export class DatabaseService {
     database: string,
     options?: any
   ) {
-    return request('/api/database/backup', { id: connectionId, databaseName: database, options });
+    const onProgress = options?.onProgress;
+    return request(
+      '/api/database/backup',
+      { id: connectionId, databaseName: database, options },
+      onProgress ? ({ onProgress } as any) : undefined
+    );
   }
 
   /** 获取定时备份计划 */
@@ -589,7 +594,12 @@ export class DatabaseService {
     filePath: string,
     options?: any
   ) {
-    return request('/api/database/restore', { id: connectionId, databaseName: database, filePath, options });
+    const onProgress = options?.onProgress;
+    return request(
+      '/api/database/restore',
+      { id: connectionId, databaseName: database, filePath, options },
+      onProgress ? ({ onProgress } as any) : undefined
+    );
   }
 
   /**

@@ -19,14 +19,19 @@ export class DatabaseBridge {
   /**
    * 调用后端路由。pathname 形如 /api/database/getConnections，body 为请求参数。
    */
-  async call<T = any>(pathname: string, body: any = {}): Promise<T> {
+  async call<T = any>(
+    pathname: string,
+    body: any = {},
+    headers?: any,
+    onProgress?: (event: { text: string; progress?: number }) => void
+  ): Promise<T> {
     if (pathname === '/api/database/getConnections') {
       const now = Date.now();
       if (this.connectionsCache && now - this.connectionsCache.at < DatabaseBridge.CACHE_TTL_MS) {
         return this.connectionsCache.value as T;
       }
     }
-    const result = (await handleDatabaseRoutes(pathname, body)) as T;
+    const result = (await handleDatabaseRoutes(pathname, body, headers, onProgress)) as T;
     if (pathname === '/api/database/getConnections') {
       this.connectionsCache = { at: Date.now(), value: result };
     } else if (

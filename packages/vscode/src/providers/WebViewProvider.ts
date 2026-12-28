@@ -299,12 +299,14 @@ export class WebViewProvider {
       panel.webview.postMessage(m).then(undefined, () => undefined);
     };
     this.log(`<= ${message.command} ${message.data ? JSON.stringify(message.data).slice(0, 300) : ''}`);
+    const isZh = /^zh/i.test(vscode.env.language || 'en');
+    const msg = (zh: string, en: string) => (isZh ? zh : en);
     // 文档型写操作统一回 {ret,msg}：后端 insert/update/delete 的返回体各不相同
     // （有的返回 {sql,result}，有的返回 {success:true}），webview 无法用 ret 判断成败。
-    const runDoc = async (op: () => Promise<any>, msg = '操作成功'): Promise<void> => {
+    const runDoc = async (op: () => Promise<any>, successMsg = msg('操作成功', 'Operation succeeded')): Promise<void> => {
       try {
         await op();
-        post({ command: 'documentSaved', data: { ret: 0, msg } });
+        post({ command: 'documentSaved', data: { ret: 0, msg: successMsg } });
       } catch (e: any) {
         post({ command: 'documentSaved', data: { ret: 500, msg: e?.message || String(e) } });
       }
@@ -314,7 +316,12 @@ export class WebViewProvider {
         case 'apiRequest': {
           // 完整工作台的通用 API 通道：响应格式与桌面端 vite dev server 一致（{ ret, msg, data }）
           try {
-            const data = await this.bridge.call(message.path, this.withDefaults(message.path, message.data || {}));
+            const data = await this.bridge.call(
+              message.path,
+              this.withDefaults(message.path, message.data || {}),
+              message.locale ? { 'x-app-locale': message.locale } : undefined,
+              (event) => post({ command: 'taskProgress', id: message.id, data: event })
+            );
             // 库中新建/删除数据库后，侧边树的「连接 -> 数据库」子项是另一条请求链，
             // webview 自己刷新列表不会带动它，必须在宿主这里主动刷新对应连接。
             if (
@@ -415,7 +422,7 @@ export class WebViewProvider {
             () => this.bridge.call('/api/database/insertData', {
               id: message.data.id, database: message.data.database, table: message.data.table, data: message.data.data
             }),
-            '文档已新增'
+            msg('文档已新增', 'Document created')
           );
           return;
         case 'updateDocument':
@@ -424,7 +431,7 @@ export class WebViewProvider {
               id: message.data.id, database: message.data.database, table: message.data.table,
               data: message.data.data, docId: message.data.docId
             }),
-            '文档已更新'
+            msg('文档已更新', 'Document updated')
           );
           return;
         case 'deleteDocument':
@@ -432,7 +439,7 @@ export class WebViewProvider {
             () => this.bridge.call('/api/database/deleteData', {
               id: message.data.id, database: message.data.database, table: message.data.table, docId: message.data.docId
             }),
-            '文档已删除'
+            msg('文档已删除', 'Document deleted')
           );
           return;
         case 'truncateCollection':
@@ -440,7 +447,7 @@ export class WebViewProvider {
             () => this.bridge.call(
               `/api/database/truncateTable/${message.data.id}/${message.data.database}/${message.data.table}`, {}
             ),
-            '集合已清空'
+            msg('集合已清空', 'Collection cleared')
           );
           return;
         case 'getIndexes':
@@ -452,10 +459,10 @@ export class WebViewProvider {
           });
           return;
         case 'createIndex':
-          await runDoc(() => this.bridge.call('/api/database/createIndex', message.data), '索引已创建');
+          await runDoc(() => this.bridge.call('/api/database/createIndex', message.data), msg('索引已创建', 'Index created'));
           return;
         case 'dropIndex':
-          await runDoc(() => this.bridge.call('/api/database/dropIndex', message.data), '索引已删除');
+          await runDoc(() => this.bridge.call('/api/database/dropIndex', message.data), msg('索引已删除', 'Index deleted'));
           return;
         case 'aggregate':
           post({ command: 'aggregateResult', data: await this.bridge.call('/api/database/aggregate', message.data) });
@@ -549,26 +556,40 @@ export class WebViewProvider {
           return;
         }
         case 'openPath': {
-          // 打开导出结果（reveal=true 时在系统的文件管理器中定位）
+          // 打开导出/备份结果（reveal=true 时在系统的文件管理器中定位）
           const p = message.data?.path;
           if (!p) return;
           const uri = vscode.Uri.file(p);
           if (message.data?.reveal) {
             await vscode.commands.executeCommand('revealFileInOS', uri);
+          } else if (message.data?.openInEditor) {
+            const doc = await vscode.workspace.openTextDocument(uri);
+            await vscode.window.showTextDocument(doc);
           } else {
             await vscode.env.openExternal(uri);
           }
           return;
         }
         case 'showExportedFile': {
-          // 导出完成后给出「打开 / 在资源管理器中显示」的宿主提示
+          // 导出/备份完成后给出「打开 / 在资源管理器中显示」的宿主提示
           const p = message.data?.path;
           if (!p) return;
-          const pick = await vscode.window.showInformationMessage(`已导出到 ${p}`, '打开文件', '在资源管理器中显示');
+          const isBackup = message.data?.kind === 'backup';
+          const text = isBackup
+            ? msg(`已备份到 ${p}`, `Backup saved to ${p}`)
+            : msg(`已导出到 ${p}`, `Exported to ${p}`);
+          const openLabel = msg('打开文件', 'Open File');
+          const revealLabel = msg('在资源管理器中显示', 'Show in Explorer');
+          const pick = await vscode.window.showInformationMessage(text, openLabel, revealLabel);
           if (!pick) return;
           const uri = vscode.Uri.file(p);
-          if (pick === '打开文件') {
-            await vscode.env.openExternal(uri);
+          if (pick === openLabel) {
+            if (message.data?.openInEditor) {
+              const doc = await vscode.workspace.openTextDocument(uri);
+              await vscode.window.showTextDocument(doc);
+            } else {
+              await vscode.env.openExternal(uri);
+            }
           } else {
             await vscode.commands.executeCommand('revealFileInOS', uri);
           }

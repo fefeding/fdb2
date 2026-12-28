@@ -5,12 +5,17 @@
  * 响应格式与桌面端 vite dev server 保持一致：{ ret, msg, data }。
  */
 import { getVSCodeBridge } from './bridge';
+import i18n from '@/i18n';
 
 // 由 vite.config.vscode.ts 的 define 注入；桌面端构建中未定义（typeof 守卫保证运行时安全）
 declare const __VS_CODE_ENV__: boolean;
 
 let seq = 0;
-const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+const pending = new Map<number, {
+  resolve: (v: any) => void;
+  reject: (e: Error) => void;
+  onProgress?: (event: { text: string; progress?: number }) => void;
+}>();
 let installed = false;
 
 /**
@@ -26,9 +31,14 @@ function installListener(): void {
     installed = true;
     window.addEventListener('message', (event) => {
         const m = event.data;
-        if (!m || m.command !== 'apiResponse' || typeof m.id !== 'number') return;
+        if (!m || typeof m.id !== 'number') return;
         const p = pending.get(m.id);
         if (!p) return;
+        if (m.command === 'taskProgress') {
+            p.onProgress?.(m.data);
+            return;
+        }
+        if (m.command !== 'apiResponse') return;
         pending.delete(m.id);
         p.resolve(m.body);
     });
@@ -37,7 +47,12 @@ function installListener(): void {
 /**
  * 发送 API 请求到扩展宿主，resolve 为 { ret, msg, data } 包装体（与桌面端 HTTP 响应体一致）。
  */
-export function vscodeApiRequest(path: string, data?: any, timeoutMs = 60000): Promise<any> {
+export function vscodeApiRequest(
+  path: string,
+  data?: any,
+  timeoutMs = 60000,
+  onProgress?: (event: { text: string; progress?: number }) => void
+): Promise<any> {
     installListener();
     const id = ++seq;
     return new Promise((resolve) => {
@@ -45,11 +60,18 @@ export function vscodeApiRequest(path: string, data?: any, timeoutMs = 60000): P
         // 旧实现的 reject 回调 resolve(undefined)，会让 base.ts 直接返回 undefined。
         pending.set(id, {
             resolve,
-            reject: (e) => resolve({ ret: 500, msg: e?.message || String(e), data: undefined })
+            reject: (e) => resolve({ ret: 500, msg: e?.message || String(e), data: undefined }),
+            onProgress
         });
         // 数据可能含 Vue Proxy，先序列化为纯对象
         const plain = data != null ? JSON.parse(JSON.stringify(data)) : {};
-        getVSCodeBridge().postMessage({ command: 'apiRequest', id, path, data: plain });
+        getVSCodeBridge().postMessage({
+            command: 'apiRequest',
+            id,
+            path,
+            data: plain,
+            locale: String(i18n.global.locale.value || 'en-US')
+        });
         // 超时兜底：普通请求 60s；大表导出由调用方放宽，避免文件还没写完就报超时
         setTimeout(() => {
             if (pending.has(id)) {
@@ -108,16 +130,16 @@ export function vscodeSaveFile(opts: VscodeSaveFileOptions): Promise<string | nu
   });
 }
 
-/** 用宿主打开已导出的文件；reveal=true 时在文件管理器中定位 */
-export function vscodeOpenPath(path: string, reveal = false): void {
+/** 用宿主打开已导出的文件；reveal=true 时在文件管理器中定位，openInEditor=true 时直接在编辑器打开 */
+export function vscodeOpenPath(path: string, reveal = false, openInEditor = false): void {
   if (!path) return;
-  getVSCodeBridge().postMessage({ command: 'openPath', data: { path, reveal } });
+  getVSCodeBridge().postMessage({ command: 'openPath', data: { path, reveal, openInEditor } });
 }
 
-/** 通知宿主"导出完成"，由宿主弹出带「打开 / 在资源管理器中显示」的提示 */
-export function vscodeNotifyExported(path: string): void {
+/** 通知宿主"导出/备份完成"，由宿主按当前语言弹出带「打开 / 在资源管理器中显示」的提示 */
+export function vscodeNotifyExported(path: string, kind?: 'export' | 'backup', openInEditor = false): void {
   if (!path) return;
-  getVSCodeBridge().postMessage({ command: 'showExportedFile', data: { path } });
+  getVSCodeBridge().postMessage({ command: 'showExportedFile', data: { path, kind, openInEditor } });
 }
 
 /** Blob -> base64（二进制导出需要） */

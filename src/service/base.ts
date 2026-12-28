@@ -5,6 +5,7 @@ import * as eventBus from '../base/eventBus';
 import config from '../base/config';
 import { isElectron } from '@/base/detect';
 import { vscodeApiRequest } from '@/platform/vscode/rpc';
+import i18n from '@/i18n';
 
 
 
@@ -19,9 +20,14 @@ export async function requestServer(url: string, data?: any, option?: AxiosReque
     if (typeof __VS_CODE_ENV__ !== 'undefined' && __VS_CODE_ENV__) {
         try {
             const apiPath = url.replace(/^(http(s)?:)?\/\//, '').replace(/.*?\/api\//, '/api/');
-            // 服务端分片导出大表可能远超 60s，放宽该类请求的 RPC 超时
-            const isLongExport = /\/api\/database\/exportTableDataTo/i.test(apiPath);
-            const body = await vscodeApiRequest(apiPath, data, isLongExport ? 30 * 60 * 1000 : undefined);
+            // 备份/恢复、大表导出、维护操作可能远超 60s，放宽这类请求的 RPC 超时并转发进度回调
+            const isLongRunning = /\/api\/database\/(exportTableDataTo|backup|restore|optimize|analyze|repair|exportSchema|importSchema|exportStructure|importStructure)/i.test(apiPath);
+            const body = await vscodeApiRequest(
+                apiPath,
+                data,
+                isLongRunning ? 30 * 60 * 1000 : undefined,
+                (option as any)?.onProgress
+            );
             return {
                 status: 200,
                 statusText: 'OK',
@@ -47,7 +53,8 @@ export async function requestServer(url: string, data?: any, option?: AxiosReque
             const apiPath = url.replace(/^(http(s)?:)?\/\//, '').replace(/.*?\/api\//, '/api/');
             // Vue 响应式对象（Proxy）无法被 Electron IPC 的 structured clone 序列化
             // 通过 JSON 序列化/反序列化转为纯对象
-            const plainData = data != null ? JSON.parse(JSON.stringify(data)) : data;
+            const plainData = data != null ? JSON.parse(JSON.stringify(data)) : {};
+            plainData.__locale = String(i18n.global.locale.value || 'en-US');
             const res = await electronAPI.api.request(apiPath, plainData);
 
             // 模拟 HTTP 响应格式
@@ -70,7 +77,13 @@ export async function requestServer(url: string, data?: any, option?: AxiosReque
     } else {
         // 在浏览器环境或 Electron 开发模式中使用 HTTP 请求
         url = getRequestUrl(url);
-        const res = await requestHelper.request(url, data, option);
+        const res = await requestHelper.request(url, data, {
+            ...(option || {}),
+            headers: {
+                ...(option?.headers || {}),
+                'x-app-locale': String(i18n.global.locale.value || 'en-US')
+            }
+        });
         return res;
     }
 }
