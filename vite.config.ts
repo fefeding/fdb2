@@ -330,6 +330,10 @@ const config = defineConfig({
         host: '0.0.0.0',
         port: +`${process.env.VITE_PORT}` || 9800,
         cors: true,
+        watch: {
+            // nw-cache 中 macOS .app 包含 Windows 下无法 stat 的符号链接，避免 watcher 递归扫描导致崩溃
+            ignored: [path.resolve(__dirname, 'nw-cache').replace(/\\/g, '/')],
+        },
     },
 });
 export default config;
