@@ -71,12 +71,37 @@ function decodeIconvFallback(buffer: Buffer, encoding: string): string | undefin
   }
 }
 
+function decodeStrict(buffer: Buffer, encoding: string): string | undefined {
+  try {
+    const text = new TextDecoder(encoding, { fatal: true }).decode(buffer);
+    if (!text.includes('\uFFFD')) return text;
+  } catch {
+    // 编码不受支持，或字节序列不符合该编码
+  }
+  const fallback = decodeIconvFallback(buffer, encoding);
+  return fallback && !fallback.includes('\uFFFD') ? fallback : undefined;
+}
+
+// 在非 Windows 环境也可能收到 Windows cmd.exe 按本地 ANSI 代码页输出的报错（常见为简体中文 GBK）
+const ANSI_FALLBACK_ENCODINGS = ['gbk', 'big5', 'shift_jis', 'euc-kr', 'windows-1252'];
+
 export function decodeConsoleOutput(data: Buffer | string | null | undefined, encoding?: string): string {
   if (data === null || data === undefined) return '';
   if (!Buffer.isBuffer(data)) return String(data);
   if (data.length === 0) return '';
 
   const label = encoding || getWindowsConsoleEncoding();
+  const direct = decodeStrict(data, label);
+  if (direct !== undefined) return direct;
+
+  if (!encoding) {
+    for (const candidate of ANSI_FALLBACK_ENCODINGS) {
+      if (candidate === label) continue;
+      const decoded = decodeStrict(data, candidate);
+      if (decoded !== undefined) return decoded;
+    }
+  }
+
   try {
     return new TextDecoder(label).decode(data);
   } catch {
