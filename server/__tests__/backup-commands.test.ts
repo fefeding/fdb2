@@ -62,7 +62,8 @@ describe('备份恢复 - 外部命令与 SQL 拼装', () => {
     const command = String(execMock.mock.calls[0][0]);
     expect(command).toContain('-h localhost -P 3306 -u admin shop >');
     expect(command).toContain(`"${backupFile}"`);
-    expect(command).not.toContain('-p');
+    // 只校验重定向前的命令参数，避免临时目录名（如 fdb2-backup-cmd-ppxxx）偶然包含 "-p"
+    expect(command.split(' > ')[0]).not.toMatch(/(?:^|\s)-p/);
   });
 
   it('MySQL 恢复使用输入重定向', async () => {
